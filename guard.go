@@ -1,14 +1,11 @@
 package zoro
 
 // Mode guardrails — the tool_call hook and egress-scope checks. In zoro
-// the harness already runs
-// inside the container, so the guard is about mode discipline (which tools
-// may run, scoped egress, destructive commands), not docker routing.
+// the harness already runs inside the container, so the guard is about mode
+// discipline (which tools may run, scoped egress, destructive commands),
+// not docker routing.
 
-import (
-	"regexp"
-	"strings"
-)
+import "regexp"
 
 // SandboxAgents are the only specialist types spawnable in pentest mode.
 var SandboxAgents = map[string]bool{
@@ -53,50 +50,11 @@ func dangerousCommandReason(cmd string) string {
 	return ""
 }
 
-var (
-	schemeHostOnlyRe = regexp.MustCompile(`[a-z][a-z0-9+.-]*://([a-z0-9.-]+\.[a-z]{2,}|\d{1,3}(?:\.\d{1,3}){3})`)
-	standaloneIPRe   = regexp.MustCompile(`\d{1,3}(?:\.\d{1,3}){3}`)
-)
-
 // CommandScopeViolations returns literal network destinations in a command
-// outside the scan's allowed egress (target hosts + registered endpoints).
-// Only scheme://host literals and standalone IPs count (bare dotted words
-// are often source filenames); loopback literals are always allowed (local
-// forwarders such as socat/tor are not targets).
+// outside the scan's allowed egress (delegates to the Scope module).
 func CommandScopeViolations(command string, store *Store, scan *ActiveScan) []string {
 	if scan == nil || scan.Target == "" {
 		return nil
 	}
-	allowed := store.ScopeHosts(scan)
-	lower := strings.ToLower(command)
-	var violations []string
-	add := func(host string) {
-		host = NormalizeHost(host)
-		if host == "" || IsLocalLiteral(host) || HostAllowed(host, allowed) {
-			return
-		}
-		violations = append(violations, host)
-	}
-	for _, m := range schemeHostOnlyRe.FindAllStringSubmatch(lower, -1) {
-		add(m[1])
-	}
-	// Standalone IPs: the char before must not be alnum/dot/slash (so
-	// 1.2.3.4 inside a longer token or filename suffix doesn't count), and
-	// the char after must not be alnum/dot/slash either.
-	for _, loc := range standaloneIPRe.FindAllStringIndex(lower, -1) {
-		if loc[0] > 0 {
-			prev := lower[loc[0]-1]
-			if prev == '.' || prev == '/' || (prev >= 'a' && prev <= 'z') || (prev >= '0' && prev <= '9') {
-				continue
-			}
-		}
-		if loc[1] < len(lower) {
-			next := lower[loc[1]]
-			if next == '.' || next == '/' || (next >= 'a' && next <= 'z') || (next >= '0' && next <= '9') {
-				continue
-			}
-		}
-		add(lower[loc[0]:loc[1]])
-	}
-	return violations
+	return store.ScopeFor(scan).CommandViolations(command)
 }

@@ -23,22 +23,6 @@ func nowUnixMilli() int64 { return time.Now().UnixMilli() }
 
 // --- fetch_url ---------------------------------------------------------------
 
-var ssrfBlockedPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)^https?://169\.254\.169\.254`),
-	regexp.MustCompile(`(?i)^https?://metadata\.google\.internal`),
-	regexp.MustCompile(`(?i)^https?://100\.100\.2\.136`),
-	regexp.MustCompile(`(?i)^https?://(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|127\.|0\.0\.0\.0|localhost|\[::1\])`),
-}
-
-func ssrfBlocked(u string) bool {
-	for _, pat := range ssrfBlockedPatterns {
-		if pat.MatchString(u) {
-			return true
-		}
-	}
-	return false
-}
-
 // sanitizeExternal wraps untrusted content so the model treats it as data.
 func sanitizeExternal(content string) string {
 	cleaned := regexp.MustCompile(`={10,}`).ReplaceAllString(content, "===")
@@ -74,7 +58,7 @@ Blocked: cloud metadata endpoints (169.254.169.254, metadata.google.internal), R
 			if !regexp.MustCompile(`(?i)^https?://`).MatchString(rawURL) {
 				return errJSON("Only http:// and https:// URLs are allowed"), nil
 			}
-			if ssrfBlocked(rawURL) {
+			if BlockedFetchURL(rawURL) {
 				return jstr(map[string]any{"success": false, "error": fmt.Sprintf("Blocked: %s resolves to a restricted address (metadata/internal)", rawURL)}), nil
 			}
 			maxLen := 50000
@@ -98,7 +82,7 @@ Blocked: cloud metadata endpoints (169.254.169.254, metadata.google.internal), R
 			if res.Status >= 300 && res.Status < 400 {
 				return jstr(map[string]any{"success": false, "error": "Redirect refused; fetch the next URL explicitly after checking its destination."}), nil
 			}
-			if ssrfBlocked(res.FinalURL) && res.FinalURL != rawURL {
+			if BlockedFetchURL(res.FinalURL) && res.FinalURL != rawURL {
 				return jstr(map[string]any{"success": false, "error": "Redirect to restricted address blocked: " + res.FinalURL}), nil
 			}
 			body := res.Body

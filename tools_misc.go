@@ -5,7 +5,6 @@ package zoro
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 
 	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
@@ -131,7 +130,7 @@ Each task: { id, content, status: pending|in_progress|completed|blocked }. Ids a
 				return errJSON("tasks must be an array"), nil
 			}
 			scan := ResolveScope(ctx).Store.ActiveScan()
-			allowedHosts := st.ScopeHosts(scan)
+			scope := st.ScopeFor(scan)
 			var errors []string
 			seen := map[string]bool{}
 			var tasks []PlanTask
@@ -140,7 +139,6 @@ Each task: { id, content, status: pending|in_progress|completed|blocked }. Ids a
 			for _, t := range st.GetPlan() {
 				existing[t.ID] = t
 			}
-			hostMentionRe := regexp.MustCompile(`(?i)\b(?:https?://)?([a-z0-9.-]+\.[a-z]{2,}|\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b`)
 			for _, item := range raw {
 				r, _ := item.(map[string]any)
 				if r == nil {
@@ -156,13 +154,7 @@ Each task: { id, content, status: pending|in_progress|completed|blocked }. Ids a
 				}
 				seen[id] = true
 				content := strings.TrimSpace(pStr(r, "content"))
-				var outOfScope []string
-				for _, m := range hostMentionRe.FindAllStringSubmatch(content, -1) {
-					h := NormalizeHost(m[1])
-					if !IsLocalLiteral(h) && !HostAllowed(h, allowedHosts) {
-						outOfScope = append(outOfScope, h)
-					}
-				}
+				outOfScope := scope.ProseViolations(content)
 				if len(outOfScope) > 0 {
 					errors = append(errors, fmt.Sprintf("Task '%s' references out-of-scope host(s): %s", id, strings.Join(outOfScope, ", ")))
 				}
