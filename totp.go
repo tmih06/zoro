@@ -1,6 +1,6 @@
 package zoro
 
-// Zero-dependency TOTP generator — Go port of omp-strix src/totp.ts.
+// Zero-dependency TOTP generator.
 // HMAC-SHA1 over a base32-decoded secret (RFC 6238).
 
 import (

@@ -1,6 +1,6 @@
 package zoro
 
-// Scan tools — Go port of omp-strix src/tools.ts. All tools are registered
+// Scan tools. All tools are registered
 // DefaultActive:false so they only exist for the model while pentest mode
 // is on (/zoro) or inside pentest-* subagents that name them.
 

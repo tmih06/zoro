@@ -1,9 +1,9 @@
 package zoro
 
-// Zoro — adversarial security-testing mode for ompig-slim, a Go-native port
-// of omp-strix (the TS omp plugin) to ompig-slim's PiG extension SDK.
+// Zoro — adversarial security-testing mode for ompig-slim: a Go-native
+// PiG extension plugin.
 //
-// `/zoro` toggles pentest mode on/off. Unlike omp-strix, there is no Docker
+// `/zoro` toggles pentest mode on/off. There is no Docker
 // routing layer: the whole engagement runs inside one zoro container image
 // (ompig-slim + this plugin + the pentest toolchain baked together), so
 // bash/terminal/python execute directly where the agent already lives. On
@@ -67,7 +67,7 @@ var allowedInMode = func() map[string]bool {
 	return m
 }()
 
-func strixStatusText(total int64) string {
+func zoroStatusText(total int64) string {
 	s := "◆ ZORO v" + Version
 	if total > 0 {
 		if total >= 1_000_000 {
@@ -99,7 +99,6 @@ func Extension() *sdk.Extension {
 		return z.toggle(ctx, args)
 	}
 	e.Command("zoro", "Toggle pentest security-testing mode (runs inside the zoro container). `/zoro <target> [depth]` starts the scan immediately; bare `/zoro` waits for the target in chat. Off: restores tools and ends the scan.", handler)
-	e.Command("strix", "Alias for /zoro (omp-strix compatibility name).", handler)
 
 	e.OnSessionStart(func(ctx sdk.Context, _ map[string]any) (any, error) {
 		installAssets(ctx)
@@ -198,7 +197,7 @@ func (z *zoroExt) activate(ctx sdk.Context, sc SessionScope, target string) erro
 	z.mu.Unlock()
 	markScopeActive(sc, true)
 
-	ctx.SetStatus("zoro_mode", strixStatusText(0))
+	ctx.SetStatus("zoro_mode", zoroStatusText(0))
 	if target != "" {
 		ctx.Notify("Pentest mode on — starting scan on: "+target, "info")
 		if err := ctx.SendUserMessage(target, "nextTurn"); err != nil {
@@ -296,7 +295,7 @@ func (z *zoroExt) refreshStatus(ctx sdk.Context, sc SessionScope) {
 	main := MainSessionUsage(sessionFile)
 	sub := CollectSubagentMetrics(sessionFile)
 	total := main.EffectiveTokens + sub.SubagentUsage.EffectiveTokens
-	ctx.SetStatus("zoro_mode", strixStatusText(total))
+	ctx.SetStatus("zoro_mode", zoroStatusText(total))
 }
 
 // --- tool_call guard ----------------------------------------------------------

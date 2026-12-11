@@ -1,7 +1,7 @@
 package zoro
 
-// CWE-to-category deterministic mapping — Go port of omp-strix src/cwe.ts.
-// The 2076-entry table lives in cwe_data.go (generated from the TS source).
+// CWE-to-category deterministic mapping.
+// The 2076-entry table lives in cwe_data.go.
 
 // CweToClass maps a CWE id to one of the 6 core vulnerability classes used
 // for hunter routing. Unknown ids fall back to MISC.

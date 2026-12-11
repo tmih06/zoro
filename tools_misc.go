@@ -1,8 +1,7 @@
 package zoro
 
-// Remaining shared-state tools — Go port of the corresponding sections of
-// omp-strix src/tools.ts (artifacts, attack path, plan, signals,
-// candidates/verdicts, degradation, egress, thought, totp, login stub).
+// Remaining shared-state tools: artifacts, attack path, plan, signals,
+// candidates/verdicts, degradation, egress, thought, totp, login stub.
 
 import (
 	"fmt"
@@ -511,7 +510,7 @@ Instead: drive the login with bash + curl inside the container, save the cookie 
 			"success_indicator": sProp("Text or URL pattern that confirms login succeeded (e.g. 'Dashboard', '/dashboard')."),
 		}, "url", "username", "password"),
 		func(ctx sdk.Context, params map[string]any) (any, error) {
-			// Fail closed, same as the TS port: no browser in the image, and
+			// Fail closed: no browser in the image, and
 			// scan tools must never execute scripts or network requests
 			// outside the container's own tooling.
 			return jstr(map[string]any{

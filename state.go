@@ -1,7 +1,7 @@
 package zoro
 
-// Scan-state store — Go port of omp-strix src/state.ts, minus the Docker
-// sandbox control plane (zoro runs entirely inside its container).
+// Scan-state store. Zoro runs entirely inside its container, so there is
+// no sandbox control plane — just this file-backed store.
 //
 // Layout (per ompig-slim session, under the workspace checkout):
 //

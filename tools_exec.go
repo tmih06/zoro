@@ -1,8 +1,7 @@
 package zoro
 
-// Execution tools — Go port of omp-strix src/tools.ts execution sections
-// (fetch_url, finish_scan, terminal, python, verify_*, diff_probe, scan).
-// sandboxFetch/runSandboxed become direct in-container execution.
+// Execution tools: fetch_url, finish_scan, terminal, python, verify_*,
+// diff_probe, scan — executed directly in-container via curl/exec.
 
 import (
 	"context"

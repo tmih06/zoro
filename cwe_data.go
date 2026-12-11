@@ -1,6 +1,6 @@
 package zoro
 
-// Code generated from omp-strix src/cwe.ts (CWE -> vulnerability class). DO NOT EDIT BY HAND.
+// Code generated (CWE -> vulnerability class table). DO NOT EDIT BY HAND.
 var cweClassMap = map[int]string{
 	22:   "INJECTION",
 	77:   "INJECTION",

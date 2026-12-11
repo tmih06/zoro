@@ -1,6 +1,6 @@
 package zoro
 
-// CVSS 3.1 base score — Go port of omp-strix src/cvss.ts.
+// CVSS 3.1 base score.
 // Spec: https://www.first.org/cvss/v3.1/specification-document
 
 import (
@@ -55,7 +55,7 @@ var cvssRequiredKeys = []string{"AV", "AC", "PR", "UI", "S", "C", "I", "A"}
 
 // CvssBaseScore computes the base score from a metric breakdown like
 // {AV:"N", AC:"L", PR:"N", UI:"N", S:"U", C:"H", I:"H", A:"H"}.
-// It returns ("", err) on invalid input, mirroring the TS port's error string.
+// It returns ("", err) on invalid input, mirroring the error-string convention.
 func CvssBaseScore(breakdown map[string]string) (CvssResult, string) {
 	b := map[string]string{}
 	for _, key := range cvssRequiredKeys {

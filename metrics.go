@@ -1,9 +1,8 @@
 package zoro
 
-// Scan metrics — Go port of omp-strix state.ts collectSubagentMetrics.
-// ompig-slim transcripts are JSONL with assistant messages carrying usage
-// objects of the same shape ({input, output, cacheRead, cacheWrite,
-// totalTokens, cost:{total}}), so the TS accounting ports directly.
+// Scan metrics: usage collection from ompig-slim JSONL transcripts.
+// Assistant messages carry usage objects ({input, output, cacheRead,
+// cacheWrite, totalTokens, cost:{total}}).
 
 import (
 	"bufio"
@@ -177,7 +176,7 @@ func CollectSubagentMetrics(sessionFile string) ScanMetrics {
 }
 
 // MainSessionUsage sums usage from the owner's own transcript (the role omp's
-// getUsageStatistics played in the TS port).
+// getUsageStatistics role).
 func MainSessionUsage(sessionFile string) UsageTotals {
 	if sessionFile == "" {
 		return UsageTotals{}

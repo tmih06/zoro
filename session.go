@@ -1,8 +1,7 @@
 package zoro
 
-// Session scoping — Go port of omp-strix src/session.ts, adapted to the
-// ompig-slim SDK Context (Cwd + session file/id instead of omp's
-// sessionManager). Each owning ompig-slim session gets a private store under
+// Session scoping, adapted to the ompig-slim SDK Context
+// (Cwd + session file/id). Each owning ompig-slim session gets a private store under
 // .zoro/sessions/<key>/; specialist child sessions resolve to their owner's
 // store via transcript ancestry, never via another session's active marker.
 

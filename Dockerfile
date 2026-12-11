@@ -216,7 +216,7 @@ RUN python3 -m venv /opt/venv \
 # ---------------------------------------------------------------------------
 
 # ---------------------------------------------------------------------------
-# Final image: pentest toolchain (omp-strix sandbox stages above) + the
+# Final image: pentest toolchain (stages above) + the
 # pinned ompig-slim binary + the zoro plugin, pre-installed.
 # ---------------------------------------------------------------------------
 FROM debian:bookworm-slim

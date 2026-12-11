@@ -1,8 +1,7 @@
 package zoro
 
-// Root-agent system prompt for pentest mode — Go port of omp-strix
-// src/prompt.ts. Skills ship as embedded data files (skills/) and are
-// inlined / cataloged by category, exactly as in the TS original.
+// Root-agent system prompt for pentest mode. Skills ship as embedded
+// data files (assets/skills/) and are inlined / cataloged by category.
 
 import (
 	"embed"

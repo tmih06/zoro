@@ -1,6 +1,6 @@
 # zoro
 
-Adversarial security-testing mode for [ompig-slim](https://github.com/tmih06/ompig-slim) — a complete Go-native port of [omp-strix](https://github.com/tmih06/omp-strix) (the TS omp plugin) to ompig-slim's PiG extension SDK, container-first.
+Adversarial security-testing mode for [ompig-slim](https://github.com/tmih06/ompig-slim) — a Go-native PiG extension plugin, container-first.
 
 `/zoro` toggles a full autonomous pentest session inside the harness: a dedicated root-agent system prompt, 47 scan tools, 80 methodology skills, and specialist subagents for recon, hunting, validation, privesc, pivoting, and reporting — sharing one file-backed scan-state store.
 
@@ -8,7 +8,7 @@ Adversarial security-testing mode for [ompig-slim](https://github.com/tmih06/omp
 
 ## Architecture: one container, everything inside
 
-omp-strix ran commands from the host harness into a sidecar Docker container (`docker exec` routing, sandbox marks, fail-closed guards). Zoro inverts that: **the harness itself lives in the container**.
+Zoro is container-first by design: **the harness itself lives in the container**, so no host-side routing layer ever touches a pentest command.
 
 ```
 host                                  zoro:latest container
@@ -23,7 +23,7 @@ The image is baked at build time with, in one place:
 
 - the **ompig-slim binary built from the pinned ref** (`OMPIG_SLIM_REF`, default **`v0.3.0`** — the latest ompig-slim release; bump the build-arg to move),
 - the **zoro plugin binary** built against that exact ref's staged PiG SDK and pre-installed (`ompig-slim install /opt/zoro/zoro` at image build),
-- the **full pentest toolchain** (the omp-strix sandbox image stages: ProjectDiscovery suite, sqlmap, ffuf, hydra, impacket, NetExec, semgrep, trivy, …; data-driven via `sandbox/tools-apt.txt` + `sandbox/tools-pip.txt`),
+- the **full pentest toolchain** (ProjectDiscovery suite, sqlmap, ffuf, hydra, impacket, NetExec, semgrep, trivy, …; data-driven via `sandbox/tools-apt.txt` + `sandbox/tools-pip.txt`),
 - baked agent config: `pentest-*` specialist definitions, subagents enabled, the `pentest-red` theme.
 
 Inside the container there is no docker hop: `bash`/`terminal`/`python` execute directly, exactly like a local harness. The mode guardrails port over as a `tool_call` hook (allowlisted tools only while pentest mode is on, `pentest-*` agents only, destructive-command blocks, egress-scope checks).
@@ -45,7 +45,6 @@ Then, inside ompig-slim:
 /zoro <target> [depth]   # start scanning immediately
 /zoro                    # toggle on — target named in next message
 /zoro                    # toggle off
-/strix                   # alias (omp-strix compatibility name)
 ```
 
 Scan depth selects a `scan_modes` skill: `quick`, `standard` (default), `deep`, `diff` (white-box, scoped to a change).
@@ -125,7 +124,7 @@ sandbox/                tools-apt.txt / tools-pip.txt / tempmail.py (pentest too
   tools_report.go       vulnerability/dependency reports + validation gates
   tools_misc.go         artifacts, plan, signals, candidates, egress, thought, totp
   tools_exec.go         fetch_url, finish_scan, terminal, python, verify_*, scan
-  state.go              .zoro file-backed store (Go port of omp-strix state.ts)
+  state.go              .zoro file-backed store
   prompt.go             system-prompt builder + embedded skill loader
   guard.go              destructive-command + egress-scope guardrails
   exec.go               in-container execution (run/fetch/terminal)
@@ -156,20 +155,20 @@ make run        # ./run.sh
 
 `OMPIG_SLIM_BIN=/path/to/ompig-slim make smoke` — point it at the pinned v0.3.0 binary you built from `tmih06/ompig-slim` (see the Dockerfile `ompig-build` stage for the exact recipe, including `scripts/bootstrap-vendor.sh`).
 
-## Port notes (omp-strix → zoro deltas)
+## Design notes
 
 Complete port: all 47 tools, 6 agents, 80 skills, prompt template, state store, CVSS/CWE/TOTP, report+SARIF renderers, and the guardrails, with these deliberate deltas:
 
-- **No Docker routing layer.** omp-strix's `sandbox.ts`/`bash-tool.ts` docker-exec machinery is gone; execution is direct (`exec.go`). The container is the boundary, created by `run.sh` on the host.
+- **No Docker routing layer.** Execution is direct (`exec.go`); the container created by `run.sh` on the host is the boundary.
 - **State root `.scan/` → `.zoro/`**, scratch `/scratch` → `/tmp/zoro-scratch`, target mount `/workspace` is the operator's checkout bind-mounted from wherever you ran `run.sh`.
 - **Theme restore on deactivate is dropped** (the SDK exposes no current-theme getter); status line is a plain `setStatus` segment (`◆ ZORO …`) instead of omp's segment surgery.
 - **Metrics** come from parsing ompig-slim JSONL transcripts (same usage shapes as omp) instead of omp's `getUsageStatistics`.
 - **`NormalizePath`** applies UUID/OID segment rules before the numeric rule (the TS numeric-first order mangled UUIDs starting with digits).
 - **`BoundOutput`** keeps the TS timeout/binary rules; the minified-JS dense-preview branch is not ported.
-- **Image `PATH` order** puts `/usr/local/bin` before `/opt/venv/bin`, so ProjectDiscovery's `httpx` wins over the pip `httpx` console script of the same name (omp-strix's order shadowed it; venv-only tools like `semgrep` still resolve).
+- **Image `PATH` order** puts `/usr/local/bin` before `/opt/venv/bin`, so ProjectDiscovery's `httpx` wins over the pip `httpx` console script of the same name (the reverse order shadows it with the pip build; venv-only tools like `semgrep` still resolve).
 - **Host disk:** building/loading this ~3 GB image needs roughly 10 GB free on the partition holding Docker's containerd content store (`/var/lib/containerd` by default) — export unpacks layers there. On the original dev host that 46 GB `/` was full, so verification used `docker buildx build --output type=tar,dest=~/zoro-image.tar` (streams to the large `/home` partition) plus a user-namespace chroot of the extracted rootfs. If `docker build` fails with `no space left on device` during export, free space on `/` or move containerd's root (`--root` in its config) onto a larger partition, then re-run `./run.sh`.
 - The extension also **self-installs its baked assets** (agents, theme, `subagents.json` — only when absent) so it works when installed on a bare ompig-slim without the container.
 
 ## License
 
-Apache-2.0 (same as omp-strix and ompig-slim). Pentest toolchain components retain their own licenses.
+Apache-2.0 (same as ompig-slim). Pentest toolchain components retain their own licenses.

@@ -1,7 +1,7 @@
 package zoro
 
-// Mode guardrails — Go port of the omp-strix tool_call hook (src/index.ts)
-// and bash-tool.ts commandScopeViolations. In zoro the harness already runs
+// Mode guardrails — the tool_call hook and egress-scope checks. In zoro
+// the harness already runs
 // inside the container, so the guard is about mode discipline (which tools
 // may run, scoped egress, destructive commands), not docker routing.
 

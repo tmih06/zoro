@@ -1,6 +1,6 @@
 package zoro
 
-// Markdown + SARIF renderers — Go port of omp-strix src/report.ts.
+// Markdown + SARIF renderers.
 // JSON under scans/<id>/ is canonical; these produce the human layer:
 // a sibling .md next to every report .json, final-report.md/.sarif at
 // finish_scan.

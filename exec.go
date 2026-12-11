@@ -1,10 +1,9 @@
 package zoro
 
-// Command execution inside the zoro container — Go port of the execution
-// half of omp-strix src/bash-tool.ts (runSandboxed/spawnSandboxed/
-// boundOutput). There is no docker hop any more: the harness and the
+// Command execution inside the zoro container: bounded runs, curl fetch,
+// and persistent terminals. There is no docker hop — the harness and the
 // pentest tools already share this container, so commands run directly
-// with the same timeouts, process-group cleanup, and output bounding.
+// with timeouts, process-group cleanup, and output bounding.
 
 import (
 	"bytes"

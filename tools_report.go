@@ -1,7 +1,6 @@
 package zoro
 
-// Vulnerability + dependency reports — Go port of the report section of
-// omp-strix src/tools.ts, including its validation, dedupe, and
+// Vulnerability + dependency reports, including validation, dedupe, and
 // claim-consistency gates.
 
 import (
