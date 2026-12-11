@@ -8,9 +8,9 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -40,7 +40,7 @@ func sanitizeExternal(content string) string {
 	}, "\n")
 }
 
-func regFetchURL(reg regFunc) {
+func regFetchURL(reg regFunc, ex Executor) {
 	reg("fetch_url", "Fetch URL", `Fetch a web page or API response and return clean text/markdown — SSRF-guarded and prompt-injection-sanitized.
 
 Use this for reading external intel: NVD/MITRE/GHSA advisories, CVE write-ups, vendor docs, JSON APIs, exploit-db entries. Do NOT use it for active testing against the target (that's bash + curl/sqlmap/nuclei).
@@ -72,9 +72,12 @@ Blocked: cloud metadata endpoints (169.254.169.254, metadata.google.internal), R
 				}
 			}
 			const capBytes = 190000
-			res, err := FetchHTTP(context.Background(), rawURL, 30, capBytes, false, []string{
-				"User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-				"Accept: text/html,application/json,text/plain,*/*",
+			res, err := ex.Fetch(context.Background(), FetchRequest{
+				URL: rawURL, TimeoutS: 30, MaxBytes: capBytes, FollowRedirects: false,
+				Headers: []string{
+					"User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+					"Accept: text/html,application/json,text/plain,*/*",
+				},
 			})
 			if err != nil {
 				return jstr(map[string]any{"success": false, "error": "Fetch failed: " + err.Error()}), nil
@@ -102,7 +105,7 @@ Blocked: cloud metadata endpoints (169.254.169.254, metadata.google.internal), R
 
 var proofMarkerRe = regexp.MustCompile(`(?i)\b(uid=|gid=|root:|/etc/passwd|/etc/shadow|union select|information_schema|@@version|interactsh|oast|callback received|169\.254\.169\.254|password hash|nt authority\\)\b`)
 
-func regFinishScan(reg regFunc) {
+func regFinishScan(reg regFunc, ex Executor) {
 	reg("finish_scan", "Finish Scan", `Close the scan and write the final report.
 
 Call only when testing is complete: every hypothesis resolved, coverage reconciled, findings filed. Assembles final-report.json plus a human-readable final-report.md in the scan directory from the reports, coverage ledger, and threat models, and marks the scan finished. Testing mode stays on afterward so the operator can keep discussing the findings — toggling it off ends the mode. Each filed report also carries a sibling .md next to its .json under reports/.
@@ -215,7 +218,7 @@ Before calling: list_reports to confirm what was filed, and list_coverage(outcom
 				return errJSON(err.Error()), nil
 			}
 			sc.Store.EndScan()
-			CloseTerminals(sc.Store.stateRoot())
+			ex.CloseTerminals(sc.Store.stateRoot())
 			resp := map[string]any{
 				"success":           true,
 				"message":           finalMsg(forcedGaps != nil),
@@ -310,7 +313,82 @@ func degradationToAny(degs []Degradation) []any {
 
 // --- terminal / python ---------------------------------------------------------
 
-func regTerminalPython(reg regFunc) {
+// terminalAction implements the terminal tool over an Executor.
+func terminalAction(ex Executor, owner, action, sessionID, input, command string) map[string]any {
+	if action == "" {
+		action = "spawn"
+	}
+	switch action {
+	case "list":
+		rows := []map[string]any{}
+		for _, info := range ex.ListTerminals(owner) {
+			rows = append(rows, map[string]any{
+				"id": info.ID, "created_at": info.CreatedAt, "last_used": info.LastUsed, "buffer_size": info.BufferSize,
+			})
+		}
+		return map[string]any{"success": true, "sessions": rows}
+	case "spawn":
+		if command == "" {
+			command = "bash"
+		}
+		info, err := ex.SpawnTerminal(owner, command)
+		if err != nil {
+			if errors.Is(err, ErrTerminalLimit) {
+				return map[string]any{"success": false, "error": "Terminal limit reached (8). Kill an existing terminal before spawning another."}
+			}
+			return map[string]any{"success": false, "error": "terminal spawn failed: " + err.Error()}
+		}
+		return map[string]any{
+			"success": true, "session_id": info.ID,
+			"message": fmt.Sprintf("Session %s spawned. Use send/read to interact.", info.ID),
+		}
+	}
+	switch action {
+	case "send":
+		if input == "" {
+			return map[string]any{"success": false, "error": "input is required for send"}
+		}
+		if err := ex.SendTerminal(owner, sessionID, input); err != nil {
+			if errors.Is(err, ErrTerminalNotFound) {
+				return map[string]any{"success": false, "error": fmt.Sprintf("Session '%s' not found. Use list to see active sessions.", sessionID)}
+			}
+			return map[string]any{"success": false, "error": err.Error()}
+		}
+		return map[string]any{"success": true, "session_id": sessionID, "message": "Input sent"}
+	case "read":
+		out, err := ex.ReadTerminal(owner, sessionID)
+		if err != nil {
+			return map[string]any{"success": false, "error": fmt.Sprintf("Session '%s' not found. Use list to see active sessions.", sessionID)}
+		}
+		if out == "" {
+			out = "(no output)"
+		}
+		return map[string]any{"success": true, "session_id": sessionID, "output": out}
+	case "kill":
+		if err := ex.KillTerminal(owner, sessionID); err != nil {
+			return map[string]any{"success": false, "error": fmt.Sprintf("Session '%s' not found. Use list to see active sessions.", sessionID)}
+		}
+		return map[string]any{"success": true, "session_id": sessionID, "message": "Session killed"}
+	}
+	return map[string]any{"success": false, "error": fmt.Sprintf("Unknown action '%s'", action)}
+}
+
+// binarySaverForScan adapts a bound scan to BoundOutput's BinarySaver.
+func binarySaverForScan(bound *Scan) BinarySaver {
+	if bound == nil {
+		return nil
+	}
+	return func(raw []byte) string {
+		name := fmt.Sprintf("cmd-%s.bin", strconv36(nowUnixMilli()))
+		path, err := bound.WriteRawOutput(name, raw)
+		if err != nil {
+			return ""
+		}
+		return path
+	}
+}
+
+func regTerminalPython(reg regFunc, ex Executor) {
 	reg("terminal", "Terminal", `Run commands in a persistent interactive shell session — for SSH, nc, msfconsole, python REPLs, and other stateful tools.
 
 Unlike bash (one-shot), terminal keeps a session alive across calls. Use session_id to send input to an existing session, or omit to spawn a new one. Sessions run inside the zoro container.
@@ -330,81 +408,7 @@ Actions:
 		func(ctx sdk.Context, params map[string]any) (any, error) {
 			sc := ResolveScope(ctx)
 			owner := sc.Store.stateRoot()
-			action := pStr(params, "action")
-			if action == "" {
-				action = "spawn"
-			}
-			sessionID := strings.TrimSpace(pStr(params, "session_id"))
-			switch action {
-			case "list":
-				var rows []map[string]any
-				for _, s := range listTerminals(owner) {
-					s.mu.Lock()
-					blen := len(s.buffer)
-					s.mu.Unlock()
-					rows = append(rows, map[string]any{
-						"id": s.id, "created_at": s.createdAt, "last_used": s.lastUsed, "buffer_size": blen,
-					})
-				}
-				if rows == nil {
-					rows = []map[string]any{}
-				}
-				return jstr(map[string]any{"success": true, "sessions": rows}), nil
-			case "spawn":
-				command := pStr(params, "command")
-				if command == "" {
-					command = "bash"
-				}
-				if len(listTerminals(owner)) >= 8 {
-					return jstr(map[string]any{"success": false, "error": "Terminal limit reached (8). Kill an existing terminal before spawning another."}), nil
-				}
-				sess, err := spawnTerminal(owner, command)
-				if err != nil {
-					return jstr(map[string]any{"success": false, "error": "terminal spawn failed: " + err.Error()}), nil
-				}
-				return jstr(map[string]any{
-					"success": true, "session_id": sess.id,
-					"message": fmt.Sprintf("Session %s spawned. Use send/read to interact.", sess.id),
-				}), nil
-			}
-			sess := getTerminal(owner, sessionID)
-			if sess == nil {
-				return jstr(map[string]any{"success": false, "error": fmt.Sprintf("Session '%s' not found. Use list to see active sessions.", sessionID)}), nil
-			}
-			switch action {
-			case "send":
-				input := pStr(params, "input")
-				if input == "" {
-					return errJSON("input is required for send"), nil
-				}
-				if _, err := fmt.Fprintln(sess.stdin, input); err != nil {
-					return errJSON(err.Error()), nil
-				}
-				sess.mu.Lock()
-				sess.lastUsed = isoNow()
-				sess.mu.Unlock()
-				return jstr(map[string]any{"success": true, "session_id": sessionID, "message": "Input sent"}), nil
-			case "read":
-				sess.mu.Lock()
-				out := sess.buffer
-				sess.buffer = ""
-				sess.lastUsed = isoNow()
-				sess.mu.Unlock()
-				if out == "" {
-					out = "(no output)"
-				}
-				return jstr(map[string]any{"success": true, "session_id": sessionID, "output": out}), nil
-			case "kill":
-				_ = sess.stdin.Close()
-				if sess.cmd.Process != nil {
-					_ = sess.cmd.Process.Signal(os.Interrupt)
-				}
-				terminals.Lock()
-				delete(terminals.m, owner+"|"+sessionID)
-				terminals.Unlock()
-				return jstr(map[string]any{"success": true, "session_id": sessionID, "message": "Session killed"}), nil
-			}
-			return errJSON(fmt.Sprintf("Unknown action '%s'", action)), nil
+			return jstr(terminalAction(ex, owner, pStr(params, "action"), strings.TrimSpace(pStr(params, "session_id")), pStr(params, "input"), pStr(params, "command"))), nil
 		})
 
 	reg("python", "Python", `Run a Python script in the container — for exploit development, payload encoding/decoding, crypto, and data processing.
@@ -429,8 +433,8 @@ stdout/stderr are captured and returned.`,
 				timeoutS = 300
 			}
 			st, _ := scanStore(ctx)
-			res := runLocal(context.Background(), []string{"python3", "-c", code}, timeoutS, "", nil)
-			text, savedTo := BoundOutput(st, res.Output, res.TimedOut, timeoutS)
+			res := ex.Run(context.Background(), RunRequest{Argv: []string{"python3", "-c", code}, TimeoutS: timeoutS})
+			text, savedTo := BoundOutput(res.Output, res.TimedOut, timeoutS, binarySaverForScan(st))
 			details := map[string]any{"exitCode": res.Code, "timedOut": res.TimedOut}
 			if savedTo != "" {
 				details["savedTo"] = savedTo
@@ -459,9 +463,9 @@ type httpResponse struct {
 	Body   string
 }
 
-func httpPair(targetURL string, inject func(string) string, timeoutS int) (httpResponse, httpResponse, error) {
+func httpPair(ctx context.Context, ex Executor, targetURL string, inject func(string) string, timeoutS int) (httpResponse, httpResponse, error) {
 	fetch := func(u string) (httpResponse, error) {
-		res, err := FetchHTTP(context.Background(), u, timeoutS, 4096, true, nil)
+		res, err := ex.Fetch(ctx, FetchRequest{URL: u, TimeoutS: timeoutS, MaxBytes: 4096, FollowRedirects: true})
 		if err != nil {
 			return httpResponse{}, err
 		}
@@ -528,7 +532,7 @@ func randMarker() string {
 	return hex.EncodeToString(b)
 }
 
-func regVerifyTools(reg regFunc) {
+func regVerifyTools(reg regFunc, ex Executor) {
 	timeoutOf := func(p map[string]any, def int) int {
 		return int(pNum(p, "timeout", float64(def)))
 	}
@@ -546,7 +550,7 @@ Returns a verdict: confirmed (probe differs materially from baseline), rejected 
 			if u == "" || param == "" {
 				return errJSON("url and param are required"), nil
 			}
-			b, p, err := httpPair(u, func(x string) string {
+			b, p, err := httpPair(context.Background(), ex, u, func(x string) string {
 				return replaceParamRegex(x, param, "' OR '1'='1")
 			}, timeoutOf(params, 15))
 			if err != nil {
@@ -585,7 +589,7 @@ Returns confirmed when the probe response contains '49' where the baseline did n
 			}
 			marker := randMarker()
 			witness := marker + "49" + marker
-			b, p, err := httpPair(u, func(x string) string {
+			b, p, err := httpPair(context.Background(), ex, u, func(x string) string {
 				return injectParam(x, param, marker+"{{7*7}}"+marker)
 			}, timeoutOf(params, 15))
 			if err != nil {
@@ -608,7 +612,7 @@ Returns confirmed when the probe response contains 'root:' or 'bin/' where the b
 			if u == "" || param == "" {
 				return errJSON("url and param are required"), nil
 			}
-			b, p, err := httpPair(u, func(x string) string {
+			b, p, err := httpPair(context.Background(), ex, u, func(x string) string {
 				return replaceParamRegex(x, param, url.PathEscape("../../../../etc/passwd"))
 			}, timeoutOf(params, 15))
 			if err != nil {
@@ -646,7 +650,7 @@ Returns confirmed when the probe takes materially longer than the baseline (defa
 			if u == "" || param == "" {
 				return errJSON("url and param are required"), nil
 			}
-			b, p, err := httpPair(u, func(x string) string {
+			b, p, err := httpPair(context.Background(), ex, u, func(x string) string {
 				return replaceParamRegex(x, param, url.PathEscape(payload))
 			}, timeoutOf(params, 20))
 			if err != nil {
@@ -685,7 +689,7 @@ Use this to test whether a parameter is injectable without guessing — the diff
 			if u == "" || param == "" || payload == "" {
 				return errJSON("url, param, and payload are required"), nil
 			}
-			b, p, err := httpPair(u, func(x string) string {
+			b, p, err := httpPair(context.Background(), ex, u, func(x string) string {
 				return replaceParamRegex(x, param, url.PathEscape(payload))
 			}, timeoutOf(params, 15))
 			if err != nil {
@@ -742,7 +746,7 @@ func absInt(v int) int {
 
 var nmapPortRe = regexp.MustCompile(`(?s)<port\s+protocol="([^"]+)"\s+portid="(\d+)"[^>]*>.*?<state\s+state="([^"]+)"[^>]*/>.*?<service\s+name="([^"]*)"(?:[^>]*?product="([^"]*)")?(?:[^>]*?version="([^"]*)")?[^>]*/>`)
 
-func regScan(reg regFunc) {
+func regScan(reg regFunc, ex Executor) {
 	reg("scan", "Scan", `Run a structured security scan — nmap port scan, nuclei template scan, or recon sweep — with parsed, deduplicated output.
 
 Unlike raw bash (which returns unstructured text), scan parses the tool's output into a structured result: open ports with services, or findings with severity/template/host. Use it for recon and vuln scanning instead of parsing nmap/nuclei output manually.
@@ -773,7 +777,7 @@ Modes:
 				timeoutS = 600
 			}
 			run := func(argv []string, secs int) RunResult {
-				return runLocal(context.Background(), argv, secs, "", nil)
+				return ex.Run(context.Background(), RunRequest{Argv: argv, TimeoutS: secs})
 			}
 			switch mode {
 			case "nmap":
@@ -972,10 +976,10 @@ func firstStr(m map[string]any, keys ...string) string {
 
 // regExecTools wires the execution-surface tools. (thought, totp, and the
 // login stub live in regEgressEtc, mirroring the TS file layout.)
-func regExecTools(reg regFunc) {
-	regFetchURL(reg)
-	regFinishScan(reg)
-	regTerminalPython(reg)
-	regVerifyTools(reg)
-	regScan(reg)
+func regExecTools(reg regFunc, ex Executor) {
+	regFetchURL(reg, ex)
+	regFinishScan(reg, ex)
+	regTerminalPython(reg, ex)
+	regVerifyTools(reg, ex)
+	regScan(reg, ex)
 }

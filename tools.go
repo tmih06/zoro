@@ -138,7 +138,7 @@ func boolProp(desc string) map[string]any {
 func falsePtr() *bool { b := false; return &b }
 
 // registerZoroTools registers the full 47-tool set, all default-inactive.
-func registerZoroTools(e *sdk.Extension) {
+func registerZoroTools(e *sdk.Extension, ex Executor) {
 	reg := func(name, label, desc string, schema sdk.Schema, fn sdk.ToolFunc) {
 		e.RegisterTool(sdk.ToolDefinition{
 			Name: name, Label: label, Description: desc, Parameters: schema,
@@ -152,7 +152,7 @@ func registerZoroTools(e *sdk.Extension) {
 	regThreatModel(reg)
 	regReportTools(reg)
 	regArtifactsPlanSignals(reg)
-	regExecTools(reg)
+	regExecTools(reg, ex)
 	regCandidates(reg)
 	regEgressEtc(reg)
 }

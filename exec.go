@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -22,6 +23,63 @@ import (
 
 const maxOutputBytes = 200 * 1024
 
+// Executor is the execution seam: bounded runs, HTTP fetch, and persistent
+// terminals behind one small interface. Two adapters satisfy it — the real
+// (process/curl) adapter used in production and a scripted adapter in tests.
+type Executor interface {
+	Run(ctx context.Context, req RunRequest) RunResult
+	Fetch(ctx context.Context, req FetchRequest) (FetchResult, error)
+	SpawnTerminal(owner, command string) (TerminalInfo, error)
+	SendTerminal(owner, id, input string) error
+	ReadTerminal(owner, id string) (string, error)
+	KillTerminal(owner, id string) error
+	ListTerminals(owner string) []TerminalInfo
+	CloseTerminals(owner string)
+}
+
+// RunRequest is one bounded command execution request.
+type RunRequest struct {
+	Argv     []string
+	TimeoutS int    // <=0 => 300
+	Cwd      string // "" => inherit
+	Env      []string
+}
+
+// FetchRequest is one HTTP fetch request. The real adapter derives a
+// TimeoutS+10s deadline; MaxBytes caps the returned body (SizeDownload
+// stays the full reported figure).
+type FetchRequest struct {
+	URL             string
+	TimeoutS        int
+	MaxBytes        int
+	FollowRedirects bool
+	Headers         []string
+}
+
+// TerminalInfo is a snapshot of one terminal session.
+type TerminalInfo struct {
+	ID         string
+	CreatedAt  string
+	LastUsed   string
+	BufferSize int
+}
+
+var (
+	ErrTerminalNotFound = errors.New("terminal not found")
+	ErrTerminalLimit    = errors.New("terminal limit reached")
+)
+
+// BinarySaver persists binary output and returns its saved path ("" = not saved).
+type BinarySaver func(raw []byte) string
+
+// tailCapString keeps the last maxOutputBytes of s (shared by adapters).
+func tailCapString(s string) string {
+	if len(s) > maxOutputBytes {
+		return s[len(s)-maxOutputBytes:]
+	}
+	return s
+}
+
 // RunResult is one bounded command execution.
 type RunResult struct {
 	Code     int
@@ -29,9 +87,16 @@ type RunResult struct {
 	TimedOut bool
 }
 
-// runLocal executes argv directly (we are inside the container), killing the
+// Run executes argv directly (we are inside the container), killing the
 // whole process group on timeout/cancel and tail-capping output.
-func runLocal(ctx context.Context, argv []string, timeoutS int, cwd string, env []string) RunResult {
+func (realExecutor) Run(ctx context.Context, req RunRequest) RunResult {
+	argv := req.Argv
+	timeoutS := req.TimeoutS
+	cwd := req.Cwd
+	env := req.Env
+	if len(argv) == 0 {
+		return RunResult{Code: 1, Output: "empty argv"}
+	}
 	if timeoutS <= 0 {
 		timeoutS = 300
 	}
@@ -116,19 +181,16 @@ func isBinaryText(s string) bool {
 }
 
 // BoundOutput applies the timeout suffix and binary preview rules.
-// scan may be nil (no raw-output saving then).
-func BoundOutput(scan *Scan, raw string, timedOut bool, timeoutS int) (string, string) {
+// save may be nil (no raw-output saving then); it persists binary output.
+func BoundOutput(raw string, timedOut bool, timeoutS int, save BinarySaver) (string, string) {
 	suffix := ""
 	if timedOut {
 		suffix = fmt.Sprintf("\n\n[command timed out after %ds — partial output shown]", timeoutS)
 	}
 	if isBinaryText(raw) {
 		savedTo := ""
-		if scan != nil {
-			name := fmt.Sprintf("cmd-%s.bin", strconv36(time.Now().UnixMilli()))
-			if saved, err := scan.WriteRawOutput(name, []byte(raw)); err == nil {
-				savedTo = saved
-			}
+		if save != nil {
+			savedTo = save([]byte(raw))
 		}
 		preview := raw
 		if len(preview) > 2048 {
@@ -203,9 +265,14 @@ type curlMeta struct {
 	TimeTotal    float64 `json:"time_total"`
 }
 
-// FetchHTTP fetches url with curl. Redirects are followed only when
-// followRedirects is true (verify_* pairs follow like the TS default).
-func FetchHTTP(ctx context.Context, url string, timeoutS int, maxBytes int, followRedirects bool, headers []string) (FetchResult, error) {
+// Fetch fetches req.URL with curl. Redirects are followed only when
+// req.FollowRedirects is true (verify_* pairs follow).
+func (realExecutor) Fetch(ctx context.Context, req FetchRequest) (FetchResult, error) {
+	url := req.URL
+	timeoutS := req.TimeoutS
+	maxBytes := req.MaxBytes
+	followRedirects := req.FollowRedirects
+	headers := req.Headers
 	tmp, err := os.CreateTemp("", "zoro-fetch-*")
 	if err != nil {
 		return FetchResult{}, err
@@ -270,12 +337,6 @@ type termSession struct {
 	owner     string // state root (per-session store path)
 }
 
-var terminals = struct {
-	sync.Mutex
-	m       map[string]*termSession
-	counter int
-}{m: map[string]*termSession{}}
-
 func (t *termSession) appendOut(s string) {
 	t.mu.Lock()
 	t.buffer += s
@@ -285,11 +346,37 @@ func (t *termSession) appendOut(s string) {
 	t.mu.Unlock()
 }
 
-func spawnTerminal(owner, command string) (*termSession, error) {
-	terminals.Lock()
-	terminals.counter++
-	id := fmt.Sprintf("term-%d", terminals.counter)
-	terminals.Unlock()
+func (t *termSession) info() TerminalInfo {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return TerminalInfo{ID: t.id, CreatedAt: t.createdAt, LastUsed: t.lastUsed, BufferSize: len(t.buffer)}
+}
+
+// terminalPool owns every live terminal session for one adapter instance.
+type terminalPool struct {
+	mu      sync.Mutex
+	m       map[string]*termSession
+	counter int
+}
+
+func newTerminalPool() *terminalPool {
+	return &terminalPool{m: map[string]*termSession{}}
+}
+
+func (p *terminalPool) spawn(owner, command string) (*termSession, error) {
+	p.mu.Lock()
+	p.counter++
+	id := fmt.Sprintf("term-%d", p.counter)
+	count := 0
+	for _, s := range p.m {
+		if s.owner == owner {
+			count++
+		}
+	}
+	p.mu.Unlock()
+	if count >= 8 {
+		return nil, ErrTerminalLimit
+	}
 	cmd := exec.Command("bash", "-lc", command)
 	cmd.Env = append(os.Environ(), "TERM=dumb")
 	stdin, err := cmd.StdinPipe()
@@ -322,21 +409,27 @@ func spawnTerminal(owner, command string) (*termSession, error) {
 			}
 		}
 		sess.appendOut("\n[session exited]")
-		terminals.Lock()
-		delete(terminals.m, owner+"|"+id)
-		terminals.Unlock()
+		p.mu.Lock()
+		delete(p.m, owner+"|"+id)
+		p.mu.Unlock()
 	}()
-	terminals.Lock()
-	terminals.m[owner+"|"+id] = sess
-	terminals.Unlock()
+	p.mu.Lock()
+	p.m[owner+"|"+id] = sess
+	p.mu.Unlock()
 	return sess, nil
 }
 
-func listTerminals(owner string) []*termSession {
-	terminals.Lock()
-	defer terminals.Unlock()
+func (p *terminalPool) get(owner, id string) *termSession {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.m[owner+"|"+id]
+}
+
+func (p *terminalPool) list(owner string) []*termSession {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	var out []*termSession
-	for _, s := range terminals.m {
+	for _, s := range p.m {
 		if s.owner == owner {
 			out = append(out, s)
 		}
@@ -344,21 +437,84 @@ func listTerminals(owner string) []*termSession {
 	return out
 }
 
-func getTerminal(owner, id string) *termSession {
-	terminals.Lock()
-	defer terminals.Unlock()
-	return terminals.m[owner+"|"+id]
-}
-
-// CloseTerminals terminates every terminal owned by owner (state root).
-func CloseTerminals(owner string) {
-	for _, s := range listTerminals(owner) {
+func (p *terminalPool) closeAll(owner string) {
+	for _, s := range p.list(owner) {
 		_ = s.stdin.Close()
 		if s.cmd.Process != nil {
 			_ = s.cmd.Process.Signal(syscall.SIGTERM)
 		}
-		terminals.Lock()
-		delete(terminals.m, owner+"|"+s.id)
-		terminals.Unlock()
+		p.mu.Lock()
+		delete(p.m, owner+"|"+s.id)
+		p.mu.Unlock()
 	}
+}
+
+// realExecutor is the production Executor: real processes and curl.
+type realExecutor struct {
+	pool *terminalPool
+}
+
+// defaultExecutor is the process-wide real adapter (shared terminal pool).
+var defaultExecutor = realExecutor{pool: newTerminalPool()}
+
+func (e realExecutor) SpawnTerminal(owner, command string) (TerminalInfo, error) {
+	sess, err := e.pool.spawn(owner, command)
+	if err != nil {
+		return TerminalInfo{}, err
+	}
+	return sess.info(), nil
+}
+
+func (e realExecutor) SendTerminal(owner, id, input string) error {
+	sess := e.pool.get(owner, id)
+	if sess == nil {
+		return ErrTerminalNotFound
+	}
+	if _, err := fmt.Fprintln(sess.stdin, input); err != nil {
+		return err
+	}
+	sess.mu.Lock()
+	sess.lastUsed = isoNow()
+	sess.mu.Unlock()
+	return nil
+}
+
+func (e realExecutor) ReadTerminal(owner, id string) (string, error) {
+	sess := e.pool.get(owner, id)
+	if sess == nil {
+		return "", ErrTerminalNotFound
+	}
+	sess.mu.Lock()
+	out := sess.buffer
+	sess.buffer = ""
+	sess.lastUsed = isoNow()
+	sess.mu.Unlock()
+	return out, nil
+}
+
+func (e realExecutor) KillTerminal(owner, id string) error {
+	sess := e.pool.get(owner, id)
+	if sess == nil {
+		return ErrTerminalNotFound
+	}
+	_ = sess.stdin.Close()
+	if sess.cmd.Process != nil {
+		_ = sess.cmd.Process.Signal(os.Interrupt)
+	}
+	e.pool.mu.Lock()
+	delete(e.pool.m, owner+"|"+id)
+	e.pool.mu.Unlock()
+	return nil
+}
+
+func (e realExecutor) ListTerminals(owner string) []TerminalInfo {
+	var out []TerminalInfo
+	for _, s := range e.pool.list(owner) {
+		out = append(out, s.info())
+	}
+	return out
+}
+
+func (e realExecutor) CloseTerminals(owner string) {
+	e.pool.closeAll(owner)
 }

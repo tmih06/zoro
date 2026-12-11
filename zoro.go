@@ -93,7 +93,7 @@ type zoroExt struct {
 func Extension() *sdk.Extension {
 	z := &zoroExt{}
 	e := sdk.New("zoro")
-	registerZoroTools(e)
+	registerZoroTools(e, defaultExecutor)
 
 	handler := func(ctx sdk.Context, args string) error {
 		return z.toggle(ctx, args)
@@ -211,7 +211,7 @@ func (z *zoroExt) activate(ctx sdk.Context, sc SessionScope, target string) erro
 
 func (z *zoroExt) deactivate(ctx sdk.Context, notifyUser bool) error {
 	sc := ResolveScope(ctx)
-	CloseTerminals(sc.Store.stateRoot())
+	defaultExecutor.CloseTerminals(sc.Store.stateRoot())
 	markScopeActive(sc, false)
 	z.mu.Lock()
 	z.active = false
