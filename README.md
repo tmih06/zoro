@@ -119,18 +119,24 @@ Dockerfile              multi-stage bake: ompig-slim@v0.3.0 + zoro + pentest too
 docker/                 zoro-entrypoint.sh, bootstrap-vendor.sh (ompig build helper)
 sandbox/                tools-apt.txt / tools-pip.txt / tempmail.py (pentest toolchain)
 *.go                    the zoro plugin (package zoro at repo root)
-  zoro.go               Extension factory, /zoro toggle, prompt override, tool_call guard
-  tools.go              scratchpad/coverage/threat-model tools + registry
-  tools_report.go       vulnerability/dependency reports + validation gates
+  zoro.go               thin host adapter: factory, /zoro toggle, prompt override, guard wiring
+  mode.go               activation lifecycle module (one registry: activate/prompt/guard)
+  dispatch.go           tool dispatch seam: Call/Params/registrar, one scope resolution per call
+  tools.go              scratchpad/coverage/threat-model tools
+  tools_report.go       report tool registration (thin handlers over the report module)
   tools_misc.go         artifacts, plan, signals, candidates, egress, thought, totp
   tools_exec.go         fetch_url, finish_scan, terminal, python, verify_*, scan
-  state.go              .zoro file-backed store
+  state.go              session store lifecycle (.zoro plumbing, atomic writes)
+  scan.go               bound Scan handle: bucket verbs with invariants inside
+  scope.go              host-scope policy module (extraction + classification + verdicts)
+  evidence.go           evidence module: capture/retention/grounding + proof vocabulary
   prompt.go             system-prompt builder + embedded skill loader
-  guard.go              destructive-command + egress-scope guardrails
-  exec.go               in-container execution (run/fetch/terminal)
-  session.go            per-session scoping (transcript ancestry)
+  guard.go              destructive-command checks (composed by mode.Guard)
+  exec.go               execution module: Executor interface, real adapter, terminal pool
+  session.go            per-session scoping (transcript ancestry) + bindScope
   metrics.go            transcript usage accounting
-  report.go             report/final-report markdown + SARIF renderers
+  report.go             typed report module (shape, validation, transitions, JSON compat)
+  report_render.go      report/final-report markdown + SARIF renderers
   cvss.go cwe.go cwe_data.go totp.go
 cmd/zoro/               standalone extension binary (main)
 assets/skills/          80 skills (embedded)

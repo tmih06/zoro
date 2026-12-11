@@ -11,61 +11,19 @@ package zoro
 // toolset is activated, the pentest-red theme is applied, and the first
 // prompt after activation is captured as the scan target. Off (or session
 // shutdown) ends the scan; finish_scan keeps the mode on for discussion.
+//
+// This file is the thin host adapter: activation state lives in mode.go;
+// this file performs host effects (theme, tools, status, notifications)
+// from mode snapshots.
 
 import (
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 
 	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
 )
-
-// scopeKeyOf is the global registry key for an active pentest scope.
-func scopeKeyOf(sc SessionScope) string {
-	return sc.ProjectRoot + "|" + sc.Key
-}
-
-var activeScopes = struct {
-	sync.Mutex
-	m map[string]bool
-}{m: map[string]bool{}}
-
-func markScopeActive(sc SessionScope, on bool) {
-	activeScopes.Lock()
-	defer activeScopes.Unlock()
-	if on {
-		activeScopes.m[scopeKeyOf(sc)] = true
-	} else {
-		delete(activeScopes.m, scopeKeyOf(sc))
-	}
-}
-
-func isScopeActive(sc SessionScope) bool {
-	activeScopes.Lock()
-	defer activeScopes.Unlock()
-	return activeScopes.m[scopeKeyOf(sc)]
-}
-
-var zoroToolSet = func() map[string]bool {
-	m := map[string]bool{}
-	for _, n := range ZoroToolNames {
-		m[n] = true
-	}
-	return m
-}()
-
-var allowedInMode = func() map[string]bool {
-	m := map[string]bool{}
-	for _, n := range ZoroToolNames {
-		m[n] = true
-	}
-	for _, n := range orchestrationTools {
-		m[n] = true
-	}
-	return m
-}()
 
 func zoroStatusText(total int64) string {
 	s := "◆ ZORO v" + Version
@@ -80,18 +38,13 @@ func zoroStatusText(total int64) string {
 }
 
 type zoroExt struct {
-	mu             sync.Mutex
-	active         bool
-	ownerSessionID string
-	scanStarted    bool
-	systemPrompt   string
-	preTools       []string
+	mode *Mode
 }
 
 // Extension is the factory ompig-slim loads (source form) or the standalone
 // binary runs (baked form).
 func Extension() *sdk.Extension {
-	z := &zoroExt{}
+	z := &zoroExt{mode: GlobalMode()}
 	e := sdk.New("zoro")
 	registerZoroTools(e, defaultExecutor)
 
@@ -101,7 +54,7 @@ func Extension() *sdk.Extension {
 	e.Command("zoro", "Toggle pentest security-testing mode (runs inside the zoro container). `/zoro <target> [depth]` starts the scan immediately; bare `/zoro` waits for the target in chat. Off: restores tools and ends the scan.", handler)
 
 	e.OnSessionStart(func(ctx sdk.Context, _ map[string]any) (any, error) {
-		installAssets(ctx)
+		installAssets(bindScope(ctx))
 		return nil, nil
 	})
 
@@ -119,11 +72,9 @@ func Extension() *sdk.Extension {
 	})
 
 	e.OnSessionShutdown(func(ctx sdk.Context, _ map[string]any) (any, error) {
-		z.mu.Lock()
-		isOwner := z.active && z.ownerSessionID != "" && sessionIDOf(ctx) == z.ownerSessionID
-		z.mu.Unlock()
-		if isOwner {
-			_ = z.deactivate(ctx, false)
+		b := bindScope(ctx)
+		if snap, ok := z.mode.DeactivateByOwner(b.SessionID, b.Scope.ProjectRoot); ok {
+			z.teardown(ctx, snap, false)
 		}
 		return nil, nil
 	})
@@ -134,60 +85,31 @@ func Extension() *sdk.Extension {
 // --- activation / deactivation ----------------------------------------------
 
 func (z *zoroExt) toggle(ctx sdk.Context, args string) error {
-	sc := ResolveScope(ctx)
-	if sc.Child {
+	b := bindScope(ctx)
+	if b.Scope.Child {
 		ctx.Notify("Only the owning session can toggle Pentest mode.", "error")
 		return nil
 	}
-	z.mu.Lock()
-	active := z.active
-	z.mu.Unlock()
-	if active {
+	if _, ok := z.mode.Lookup(b.Scope); ok {
 		return z.deactivate(ctx, true)
 	}
-	return z.activate(ctx, sc, strings.TrimSpace(args))
+	return z.activate(ctx, b, strings.TrimSpace(args))
 }
 
-func (z *zoroExt) activate(ctx sdk.Context, sc SessionScope, target string) error {
-	installAssets(ctx)
+func (z *zoroExt) activate(ctx sdk.Context, b boundScope, target string) error {
+	installAssets(b)
 	if ok, _ := ctx.SetTheme("pentest-red"); !ok {
 		ctx.Notify("Theme 'pentest-red' not loaded (continuing without it).", "warning")
 	}
 	_ = ctx.SetSessionName("pentest")
 
 	preTools, err := ctx.GetActiveTools()
-	if err == nil {
-		z.mu.Lock()
-		z.preTools = preTools
-		z.mu.Unlock()
+	if err != nil {
+		preTools = nil
 	}
-	keep := map[string]bool{}
-	for _, t := range orchestrationTools {
-		keep[t] = true
-	}
-	var activeTools []string
-	seen := map[string]bool{}
-	for _, t := range preTools {
-		if keep[t] && !seen[t] {
-			activeTools = append(activeTools, t)
-			seen[t] = true
-		}
-	}
-	for _, t := range ZoroToolNames {
-		if !seen[t] {
-			activeTools = append(activeTools, t)
-			seen[t] = true
-		}
-	}
-	ctx.SetActiveTools(activeTools)
-
-	z.mu.Lock()
-	z.systemPrompt = BuildSystemPrompt(PromptOptions{})
-	z.active = true
-	z.scanStarted = false
-	z.ownerSessionID = sessionIDOf(ctx)
-	z.mu.Unlock()
-	markScopeActive(sc, true)
+	snap, already := z.mode.Activate(b, BuildSystemPrompt(PromptOptions{}), preTools)
+	_ = already
+	ctx.SetActiveTools(z.mode.ActiveToolSet(snap.PreTools))
 
 	ctx.SetStatus("zoro_mode", zoroStatusText(0))
 	if target != "" {
@@ -202,63 +124,52 @@ func (z *zoroExt) activate(ctx sdk.Context, sc SessionScope, target string) erro
 }
 
 func (z *zoroExt) deactivate(ctx sdk.Context, notifyUser bool) error {
-	sc := ResolveScope(ctx)
-	defaultExecutor.CloseTerminals(sc.Store.stateRoot())
-	markScopeActive(sc, false)
-	z.mu.Lock()
-	z.active = false
-	z.scanStarted = false
-	z.systemPrompt = ""
-	z.ownerSessionID = ""
-	preTools := z.preTools
-	z.preTools = nil
-	z.mu.Unlock()
-	if preTools != nil {
-		ctx.SetActiveTools(preTools)
+	b := bindScope(ctx)
+	snap, ok := z.mode.DeactivateByOwner(b.SessionID, b.Scope.ProjectRoot)
+	if !ok {
+		snap, ok = z.mode.DeactivateByScope(b.Scope)
+	}
+	if !ok {
+		return nil
+	}
+	z.teardown(ctx, snap, notifyUser)
+	return nil
+}
+
+// teardown performs host effects from the STORED activation snapshot (never
+// a re-resolved scope).
+func (z *zoroExt) teardown(ctx sdk.Context, snap ActivationSnapshot, notifyUser bool) {
+	defaultExecutor.CloseTerminals(snap.Scope.Store.stateRoot())
+	if snap.PreTools != nil {
+		ctx.SetActiveTools(snap.PreTools)
 	}
 	ctx.ClearStatus("zoro_mode")
-	sc.Store.EndScan()
+	snap.Scope.Store.EndScan()
 	if notifyUser {
 		ctx.Notify("Pentest mode off.", "info")
 	}
-	return nil
 }
 
 // --- before_agent_start -------------------------------------------------------
 
 func (z *zoroExt) beforeAgentStart(ctx sdk.Context, data map[string]any) (any, error) {
-	z.mu.Lock()
-	if !z.active || z.systemPrompt == "" {
-		z.mu.Unlock()
+	b := bindScope(ctx)
+	dec := z.mode.Prompt(b)
+	if !dec.Inject {
 		return nil, nil
 	}
-	if z.ownerSessionID != "" && sessionIDOf(ctx) != z.ownerSessionID {
-		z.mu.Unlock()
-		return nil, nil
+	z.refreshStatus(ctx, b)
+	if !dec.ClaimStart {
+		return map[string]any{"systemPrompt": dec.Prompt}, nil
 	}
-	prompt := z.systemPrompt
-	alreadyStarted := z.scanStarted
-	z.mu.Unlock()
-
-	sc := ResolveScope(ctx)
-	// Refresh the token total in the status line once per turn.
-	z.refreshStatus(ctx, sc)
-
-	if alreadyStarted {
-		return map[string]any{"systemPrompt": prompt}, nil
-	}
-	z.mu.Lock()
-	z.scanStarted = true
-	z.mu.Unlock()
-
-	if prior := sc.Store.ResumableScan(); prior != nil {
+	if prior := b.Scope.Store.ResumableScan(); prior != nil {
 		_ = ctx.SetSessionName("pentest: " + truncateRunes(prior.Target, 60))
 		rel := prior.Dir
-		if r, err := filepath.Rel(sc.ProjectRoot, prior.Dir); err == nil {
+		if r, err := filepath.Rel(b.Scope.ProjectRoot, prior.Dir); err == nil {
 			rel = r
 		}
 		return map[string]any{
-			"systemPrompt": prompt,
+			"systemPrompt": dec.Prompt,
 			"message": map[string]any{
 				"customType": "zoro_scan_resume",
 				"content":    fmt.Sprintf("[scan] Resuming interrupted scan %s of %q (started %s). Prior artifacts are in %s — read notes/, coverage/, reports/ and threat-models/ there before re-running work.", prior.ScanID, prior.Target, prior.StartedAt, rel),
@@ -270,22 +181,18 @@ func (z *zoroExt) beforeAgentStart(ctx sdk.Context, data map[string]any) (any, e
 	if target == "" || target == "<nil>" {
 		target = "unspecified"
 	}
-	if _, err := sc.Store.BeginScan(target, "conversation", true); err != nil {
+	if _, err := b.Scope.Store.BeginScan(target, "conversation", true); err != nil {
+		z.mode.AbortScanStart(b.Scope)
 		ctx.Notify("Could not start scan state: "+err.Error(), "error")
-		return map[string]any{"systemPrompt": prompt}, nil
+		return map[string]any{"systemPrompt": dec.Prompt}, nil
 	}
 	_ = ctx.SetSessionName("pentest: " + truncateRunes(target, 60))
-	return map[string]any{"systemPrompt": prompt}, nil
+	return map[string]any{"systemPrompt": dec.Prompt}, nil
 }
 
-func (z *zoroExt) refreshStatus(ctx sdk.Context, sc SessionScope) {
-	filePtr, _ := ctx.GetSessionFile()
-	sessionFile := ""
-	if filePtr != nil {
-		sessionFile = *filePtr
-	}
-	main := MainSessionUsage(sessionFile)
-	sub := CollectSubagentMetrics(sessionFile)
+func (z *zoroExt) refreshStatus(ctx sdk.Context, b boundScope) {
+	main := MainSessionUsage(b.SessionFile)
+	sub := CollectSubagentMetrics(b.SessionFile)
 	total := main.EffectiveTokens + sub.SubagentUsage.EffectiveTokens
 	ctx.SetStatus("zoro_mode", zoroStatusText(total))
 }
@@ -301,54 +208,22 @@ func (z *zoroExt) toolCallGuard(ctx sdk.Context, data map[string]any) (any, erro
 	if toolName == "" {
 		return nil, nil
 	}
-	sc := ResolveScope(ctx)
-	z.mu.Lock()
-	selfActive := z.active && (z.ownerSessionID == "" || sessionIDOf(ctx) == z.ownerSessionID)
-	z.mu.Unlock()
-	active := selfActive || isScopeActive(sc)
-
-	if zoroToolSet[toolName] && !active {
-		return blockReason("Pentest mode is off. Run /zoro to activate the scan tools.")
-	}
-	if !active {
-		return nil, nil
-	}
-	if !allowedInMode[toolName] {
-		return blockReason("Pentest mode is on: host-side tools are disabled. Read source and write scratch through bash in the container (the checkout is at /workspace; scratch is /tmp/zoro-scratch).")
-	}
-	if toolName == "Agent" {
-		input, _ := data["input"].(map[string]any)
-		agentType, _ := input["subagent_type"].(string)
-		if agentType != "" && !SandboxAgents[strings.ToLower(strings.TrimSpace(agentType))] {
-			return blockReason("Pentest mode can spawn only pentest-* specialist agents (pentest-recon, pentest-hunter, pentest-validator, pentest-privesc, pentest-pivot, pentest-reporter).")
-		}
-	}
-	if toolName == "bash" {
-		input, _ := data["input"].(map[string]any)
-		cmd, _ := input["command"].(string)
-		if reason := dangerousCommandReason(cmd); reason != "" {
-			return blockReason("Blocked by scan safety guardrail: " + reason)
-		}
-		if bound, err := sc.Store.BoundScan(); err == nil && bound.Live() {
-			{
-				if violations := bound.Scope().CommandViolations(cmd); len(violations) > 0 {
-					return blockReason(fmt.Sprintf("Bash command references out-of-scope host(s): %s. Scope is the scan target(s) plus register_egress-declared infrastructure — declare the endpoint with register_egress if it is legitimate infra.", strings.Join(violations, ", ")))
-				}
-			}
-		}
+	input, _ := data["input"].(map[string]any)
+	if blocked, reason := z.mode.Guard(bindScope(ctx), toolName, input); blocked {
+		return blockReason(reason)
 	}
 	return nil, nil
 }
 
-// --- evidence capture (feeds checkEvidenceGrounding) --------------------------
+// --- evidence capture (feeds grounding) ---------------------------------------
 
 func captureToolResult(ctx sdk.Context, data map[string]any) {
 	toolName, _ := data["toolName"].(string)
 	if toolName == "" {
 		return
 	}
-	sc := ResolveScope(ctx)
-	bound, err := sc.Store.BoundScan()
+	b := bindScope(ctx)
+	bound, err := b.Scope.Store.BoundScan()
 	if err != nil {
 		return
 	}
@@ -357,9 +232,8 @@ func captureToolResult(ctx sdk.Context, data map[string]any) {
 
 // --- baked asset installation ---------------------------------------------------
 
-func installAssets(ctx sdk.Context) {
-	sc := ResolveScope(ctx)
-	if sc.Child {
+func installAssets(b boundScope) {
+	if b.Scope.Child {
 		return
 	}
 	agentDir := AgentDir()
