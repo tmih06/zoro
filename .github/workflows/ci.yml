@@ -1,0 +1,132 @@
+name: ci
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  OMPIG_REF: v0.3.0
+
+jobs:
+  check:
+    name: test / validate / smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+
+      - name: Build pinned ompig-slim (SDK staging + validation binary)
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "$OMPIG_REF" \
+            https://github.com/tmih06/ompig-slim.git "$RUNNER_TEMP/ompig-slim"
+          cd "$RUNNER_TEMP/ompig-slim"
+          bash scripts/bootstrap-vendor.sh
+          CGO_ENABLED=0 go build -mod=vendor -trimpath -ldflags="-s -w" \
+            -o "$RUNNER_TEMP/ompig-slim-bin" ./cmd/ompig-slim
+          "$RUNNER_TEMP/ompig-slim-bin" --version
+          mkdir -p "$RUNNER_TEMP/pighome"
+          PIG_HOME="$RUNNER_TEMP/pighome" HOME="$RUNNER_TEMP/pighome" \
+            "$RUNNER_TEMP/ompig-slim-bin" extension init "$RUNNER_TEMP/scaffold" >/dev/null
+          ls "$RUNNER_TEMP"/pighome/state/pigsdk/sdk-*/go.mod
+
+      - name: Unit tests
+        env:
+          PIG_HOME: ${{ runner.temp }}/pighome
+        run: |
+          set -euo pipefail
+          make test
+          make vet
+
+      - name: Build + validate (source and binary forms)
+        env:
+          PIG_HOME: ${{ runner.temp }}/pighome
+        run: make validate OMPIG_SLIM_BIN="$RUNNER_TEMP/ompig-slim-bin"
+
+      - name: Fake-model E2E smoke (/zoro → guard → gate → report → finish)
+        env:
+          PIG_HOME: ${{ runner.temp }}/pighome
+        run: OMPIG_SLIM_BIN="$RUNNER_TEMP/ompig-slim-bin" make smoke
+
+  image:
+    name: image build + in-image checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build image (amd64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: zoro:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Pinned harness version
+        run: |
+          set -euo pipefail
+          version="$(docker run --rm zoro:ci ompig-slim --version)"
+          echo "ompig-slim in image: $version"
+          test "$version" = "${OMPIG_REF#v}"
+
+      - name: Baked plugin validates (47 tools, /zoro + /strix)
+        run: |
+          set -euo pipefail
+          docker run --rm zoro:ci ompig-slim install /opt/zoro/zoro --validate-only --json > /tmp/validate.json
+          python3 - <<'PY'
+          import json
+          d = json.load(open("/tmp/validate.json"))
+          assert d["valid"], d
+          assert len(d["tools"]) == 47, d["tools"]
+          assert set(d["commands"]) == {"zoro", "strix"}, d["commands"]
+          assert "tool_call" in d["handlers"] and "before_agent_start" in d["handlers"], d["handlers"]
+          print("zoro plugin valid: 47 tools", d["commands"])
+          PY
+
+      - name: Toolchain sweep
+        run: |
+          set -euo pipefail
+          docker run --rm zoro:ci shell -c '
+            set -e
+            for t in nmap nuclei sqlmap ffuf httpx katana subfinder naabu dnsx uncover \
+                     semgrep sg ast-grep trivy gitleaks trufflehog hurl amass dalfox feroxbuster \
+                     hydra john medusa ncrack patator wfuzz gobuster dirsearch nikto \
+                     searchsploit enum4linux nxc enum4linux-ng smbmap jwt_tool paramspider \
+                     wpscan masscan rustscan binwalk steghide exiftool foremost onesixtyone \
+                     arp-scan nbtscan proxychains4 tor socat python3 git jq curl wget openssl tempmail; do
+              command -v "$t" >/dev/null || { echo "MISSING: $t"; exit 1; }
+            done
+            echo "all tools present"
+            test "$(command -v httpx)" = "/usr/local/bin/httpx"
+            echo "httpx resolves to ProjectDiscovery build"
+          '
+
+      - name: Baked agent config
+        run: |
+          set -euo pipefail
+          docker run --rm zoro:ci shell -c '
+            set -e
+            ls ~/.pi/agent/agents/pentest-recon.md ~/.pi/agent/agents/pentest-hunter.md \
+               ~/.pi/agent/agents/pentest-validator.md ~/.pi/agent/agents/pentest-privesc.md \
+               ~/.pi/agent/agents/pentest-pivot.md ~/.pi/agent/agents/pentest-reporter.md
+            grep -q "\"/opt/zoro/zoro\"" ~/.pi/agent/settings.json
+            grep -q "\"enabled\": true" ~/.pi/agent/subagents.json
+            echo "baked config OK"
+          '
+
+      - name: Fake-model E2E inside the image
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD/scripts/smoke.py:/tmp/smoke.py:ro" zoro:ci \
+            shell -c 'python3 /tmp/smoke.py /usr/local/bin/ompig-slim /opt/zoro/zoro'
