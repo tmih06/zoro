@@ -101,17 +101,18 @@ if [[ -t 0 && -t 1 ]]; then
   tty_flags=(-it)
 fi
 
-# Forward provider credentials that are already set on the host so the
-# in-container harness can use them without a fresh /login. (The persisted
-# ~/.pi volume also survives across runs.)
+# Forward the host environment so provider credentials and user configuration
+# are available in-container without a fresh /login. Docker owns a handful of
+# process/container variables; forwarding those would point the harness at the
+# host's home or otherwise corrupt its runtime, so they stay image-controlled.
+# (The persisted ~/.pi volume also survives across runs.)
 env_args=()
-for key in OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY GOOGLE_API_KEY \
-           OPENROUTER_API_KEY XAI_API_KEY MISTRAL_API_KEY GROQ_API_KEY \
-           DEEPSEEK_API_KEY DASHSCOPE_API_KEY OPENCODE_API_KEY OLLAMA_HOST; do
-  if [[ -n "${!key:-}" ]]; then
-    env_args+=(-e "$key")
-  fi
-done
+while IFS= read -r key; do
+  case "$key" in
+    HOME|HOSTNAME|OLDPWD|PATH|PWD|SHLVL|TERM|_) continue ;;
+  esac
+  env_args+=(-e "$key")
+done < <(compgen -e)
 
 exec docker run --rm "${tty_flags[@]}" \
   --cap-add NET_RAW \
