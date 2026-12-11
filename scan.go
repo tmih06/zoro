@@ -707,82 +707,15 @@ func (s *Scan) DuplicateReport(title, target string, fuzzy *DuplicateKey) *Repor
 // excerpt from a recent captured tool output. Missing dir -> true (nothing
 // captured yet, cannot verify); existing-but-empty dir -> false.
 func (s *Scan) EvidenceGrounded(evidence string) bool {
-	rawDir := filepath.Join(s.dir, "raw-output")
-	entries, err := os.ReadDir(rawDir)
-	if err != nil {
-		return true
-	}
-	var files []string
-	for _, e := range entries {
-		if !e.IsDir() {
-			files = append(files, e.Name())
-		}
-	}
-	sort.Strings(files)
-	if len(files) > 20 {
-		files = files[len(files)-20:]
-	}
-	const excerptLen = 20
-	for _, name := range files {
-		data, err := os.ReadFile(filepath.Join(rawDir, name))
-		if err != nil {
-			continue
-		}
-		content := string(data)
-		for i := 0; i+excerptLen <= len(evidence); i++ {
-			if strings.Contains(content, evidence[i:i+excerptLen]) {
-				return true
-			}
-		}
-	}
-	return false
+	return s.Evidence().IsGrounded(evidence)
+}
+
+// Evidence returns the evidence seam for this scan.
+func (s *Scan) Evidence() EvidenceStore {
+	return NewEvidenceStore(s.dir)
 }
 
 // WriteRawOutput saves raw bytes under raw-output/ and returns the path.
-func (s *Scan) WriteRawOutput(name string, data []byte) (string, error) {
-	dir := filepath.Join(s.dir, "raw-output")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
-	}
-	path := filepath.Join(dir, name)
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		return "", err
-	}
-	return path, nil
-}
-
-var captureTools = map[string]bool{"bash": true, "scan": true, "python": true, "terminal": true}
 
 // CaptureToolOutput saves a tool result's text under raw-output/ (newest 50
 // kept, lexicographic by filename). Returns the saved path or "".
-func (s *Scan) CaptureToolOutput(toolName, text string) string {
-	if !captureTools[toolName] || strings.TrimSpace(text) == "" {
-		return ""
-	}
-	name := fmt.Sprintf("%s-%s-%s.txt", strconv36(nowUnixMilli()), toolName, randHex(3))
-	path, err := s.WriteRawOutput(name, []byte(text))
-	if err != nil {
-		return ""
-	}
-	s.pruneRawOutput()
-	return path
-}
-
-func (s *Scan) pruneRawOutput() {
-	dir := filepath.Join(s.dir, "raw-output")
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return
-	}
-	var names []string
-	for _, e := range entries {
-		if !e.IsDir() {
-			names = append(names, e.Name())
-		}
-	}
-	sort.Strings(names)
-	for len(names) > 50 {
-		_ = os.Remove(filepath.Join(dir, names[0]))
-		names = names[1:]
-	}
-}

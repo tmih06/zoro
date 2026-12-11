@@ -968,24 +968,7 @@ var nonReflectableCWEs = map[string]bool{
 	"CWE-639": true, "CWE-287": true, "CWE-22": true, "CWE-502": true,
 }
 
-var (
-	impactIntegrityRe = regexp.MustCompile(`(?i)\b(modified|deleted|created|wrote|overwrit|escalat\w*|takeover|password changed|state change|inserted|updated)\b`)
-	impactAvailRe     = regexp.MustCompile(`(?i)\b(crash|crashed|outage|shutdown|denial|exhaust\w*|rce|command execution|code execution|unresponsive|oom)\b`)
-	impactConfRe      = regexp.MustCompile(`(?i)\b(extract\w*|dump\w*|exfiltrat\w*|/etc/passwd|/etc/shadow|password hash|credential|token|secret|union select|information_schema|@@version|uid=|root:|169\.254\.169\.254|metadata\.google|interactsh|oast|callback received)\b`)
-	sqliNativeRe      = regexp.MustCompile(`(?i)\b(sql|union select|information_schema|@@version|select .* from|sqlmap|syntax error|mysql|postgres|sqlite|ora-\d+|odbc|jdbc|query)\b`)
-	rceTranscriptRe   = regexp.MustCompile(`(?i)\b(uid=|gid=|/bin/(ba)?sh|uname -a|whoami|id;|command execution|rce)\b`)
-	sqlTitleRe        = regexp.MustCompile(`(?i)\bsql\s*injection\b|\bsqli\b`)
-)
-
-var fabricationPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)\bsimulat(ed|ion|e)\b`),
-	regexp.MustCompile(`(?i)\bfor demonstration purposes?\b`),
-	regexp.MustCompile(`(?i)\bhypothetic(al|ally)\b`),
-	regexp.MustCompile(`(?i)\bmock(ed|ing)?\b`),
-	regexp.MustCompile(`(?i)\bassuming (we have |already )?(admin|root|authenticated) access\b`),
-	regexp.MustCompile(`(?i)\bwould (probably|likely) (work|succeed|execute)\b`),
-	regexp.MustCompile(`(?i)\bif this were vulnerable\b`),
-}
+var sqlTitleRe = regexp.MustCompile(`(?i)\bsql\s*injection\b|\bsqli\b`)
 
 func claimConsistencyErrors(p map[string]any, cwe *string) []string {
 	var errors []string
@@ -993,11 +976,8 @@ func claimConsistencyErrors(p map[string]any, cwe *string) []string {
 		pStr(p, "evidence"), pStr(p, "poc_script_code"),
 		pStr(p, "technical_analysis"), pStr(p, "impact"),
 	}, "\n"))
-	for _, pat := range fabricationPatterns {
-		if pat.MatchString(corpus) {
-			errors = append(errors, fmt.Sprintf("Evidence contains simulation/hypothetical language (%s) — file only demonstrated findings; hypotheses belong in notes", pat.String()))
-			break
-		}
+	if pat, found := FabricationPattern(corpus); found {
+		errors = append(errors, fmt.Sprintf("Evidence contains simulation/hypothetical language (%s) — file only demonstrated findings; hypotheses belong in notes", pat))
 	}
 	method := pStrOrNull(p, "verification_method")
 	if method != nil {
@@ -1015,17 +995,17 @@ func claimConsistencyErrors(p map[string]any, cwe *string) []string {
 		}
 	}
 	b, _ := p["cvss_breakdown"].(map[string]any)
-	if b["integrity"] == "H" && !impactIntegrityRe.MatchString(corpus) {
+	if b["integrity"] == "H" && !HasImpactIntegrity(corpus) {
 		errors = append(errors, "cvss integrity:H requires demonstrated state change — evidence must show data modified/deleted/created, privilege escalation, or takeover")
 	}
-	if b["availability"] == "H" && !impactAvailRe.MatchString(corpus) {
+	if b["availability"] == "H" && !HasImpactAvailability(corpus) {
 		errors = append(errors, "cvss availability:H requires demonstrated service impact — crash, outage, resource exhaustion, or code execution")
 	}
-	if b["confidentiality"] == "H" && !impactConfRe.MatchString(corpus) {
+	if b["confidentiality"] == "H" && !HasImpactConfidentiality(corpus) {
 		errors = append(errors, "cvss confidentiality:H requires extracted sensitive data — credentials, tokens, /etc/passwd, DB rows, or proven RCE/SQLi")
 	}
 	isSqli := (cwe != nil && *cwe == "CWE-89") || sqlTitleRe.MatchString(pStr(p, "title"))
-	if isSqli && rceTranscriptRe.MatchString(corpus) && !sqliNativeRe.MatchString(corpus) {
+	if isSqli && HasRCETranscript(corpus) && !HasSQLiNative(corpus) {
 		errors = append(errors, "SQLi claim lacks SQL-native evidence — proof shows command-execution output only; data dumped via a different RCE bug does not prove SQL injection")
 	}
 	return errors

@@ -352,37 +352,7 @@ func captureToolResult(ctx sdk.Context, data map[string]any) {
 	if err != nil {
 		return
 	}
-	bound.CaptureToolOutput(toolName, toolResultText(data))
-}
-
-func toolResultText(data map[string]any) string {
-	var parts []string
-	var walk func(v any, depth int)
-	walk = func(v any, depth int) {
-		if depth > 6 {
-			return
-		}
-		switch t := v.(type) {
-		case string:
-			parts = append(parts, t)
-		case []any:
-			for _, x := range t {
-				walk(x, depth+1)
-			}
-		case map[string]any:
-			for _, k := range []string{"text", "content", "output", "result"} {
-				if x, ok := t[k]; ok {
-					walk(x, depth+1)
-				}
-			}
-		}
-	}
-	for _, k := range []string{"content", "result", "output"} {
-		if v, ok := data[k]; ok {
-			walk(v, 0)
-		}
-	}
-	return strings.Join(parts, "\n")
+	bound.Evidence().CaptureToolResult(data)
 }
 
 // --- baked asset installation ---------------------------------------------------

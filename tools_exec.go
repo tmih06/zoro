@@ -101,8 +101,6 @@ Blocked: cloud metadata endpoints (169.254.169.254, metadata.google.internal), R
 
 // --- finish_scan --------------------------------------------------------------
 
-var proofMarkerRe = regexp.MustCompile(`(?i)\b(uid=|gid=|root:|/etc/passwd|/etc/shadow|union select|information_schema|@@version|interactsh|oast|callback received|169\.254\.169\.254|password hash|nt authority\\)\b`)
-
 func regFinishScan(reg registrar, ex Executor) {
 	reg.ScanTool("finish_scan", "Finish Scan", `Close the scan and write the final report.
 
@@ -131,7 +129,7 @@ Before calling: list_reports to confirm what was filed, and list_coverage(outcom
 			}
 			var unfiled []Note
 			for _, n := range st.ListNotes() {
-				if n.Category == "findings" && proofMarkerRe.MatchString(n.Title+"\n"+n.Content) &&
+				if n.Category == "findings" && HasProofMarker(n.Title+"\n"+n.Content) &&
 					!reportTitles[normalizeTitle(n.Title)] {
 					unfiled = append(unfiled, n)
 				}
@@ -347,16 +345,9 @@ func terminalAction(ex Executor, owner, action, sessionID, input, command string
 
 // binarySaverForScan adapts a bound scan to BoundOutput's BinarySaver.
 func binarySaverForScan(bound *Scan) BinarySaver {
-	if bound == nil {
-		return nil
-	}
+	ev := evidenceForScan(bound)
 	return func(raw []byte) string {
-		name := fmt.Sprintf("cmd-%s.bin", strconv36(nowUnixMilli()))
-		path, err := bound.WriteRawOutput(name, raw)
-		if err != nil {
-			return ""
-		}
-		return path
+		return ev.CaptureBinary(string(raw))
 	}
 }
 
