@@ -119,8 +119,8 @@ Dockerfile              multi-stage bake: ompig-slim@v0.3.0 + zoro + pentest too
 docker/                 zoro-entrypoint.sh, bootstrap-vendor.sh (ompig build helper)
 sandbox/                tools-apt.txt / tools-pip.txt / tempmail.py (pentest toolchain)
 cmd/zoro/               standalone extension binary (main)
+zoro/                   plugin assembly: Extension factory, /zoro toggle, host adapter
 internal/
-  zoro/                 plugin assembly: Extension factory, /zoro toggle, host adapter
   mode/                 activation lifecycle module (one registry: activate/prompt/guard)
   tools/                47 tool handlers over the dispatch seam (Call/registrar) + totp
   store/                .zoro store lifecycle + bound Scan handle (invariants inside)
