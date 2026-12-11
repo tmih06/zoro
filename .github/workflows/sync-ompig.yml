@@ -32,10 +32,12 @@ name: sync-ompig-slim
 #      missing), the next scheduled run detects the gap for the currently
 #      pinned ompig-slim and re-dispatches only the missing pieces.
 #
-# After a failure past the commit step, start a *fresh* run rather than
-# "Re-run failed jobs": a re-run reuses the original pre-bump SHA. (The
-# commit step does detect a remote master that already contains the bump
-# and tags that tip instead of force-pushing, but a fresh run is cleaner.)
+# Stale-run safety: queued scheduled runs refresh to the current master tip
+# at start, and the commit step handles re-runs that reuse a pre-bump SHA —
+# it tags a remote master that already contains the bump, and if the tag
+# already exists at a matching commit it continues to the CI gate/dispatch
+# steps (recovery) instead of failing. A fresh run still cleans up anything
+# weirder via the reconcile path above.
 #
 # Optional instant trigger from ompig-slim (needs a PAT in that repo):
 #   curl -X POST -H "Accept: application/vnd.github+json" \
@@ -84,6 +86,15 @@ jobs:
 
       - name: Fetch tags (for next-version computation)
         run: git fetch --tags --force
+
+      # A queued scheduled run can start from a stale checkout SHA; refresh
+      # to the current master tip so the decision uses the latest pin/tags.
+      - name: Refresh master for scheduled runs
+        if: github.event_name == 'schedule'
+        run: |
+          set -euo pipefail
+          git fetch origin master
+          git checkout -q origin/master
 
       - name: Decide target version
         id: decide
@@ -336,8 +347,22 @@ jobs:
           REASON: ${{ steps.decide.outputs.reason }}
         run: |
           set -euo pipefail
+          git fetch --tags --force
           if git rev-parse -q --verify "refs/tags/v${ZORO_VERSION}" >/dev/null; then
-            echo "::error::tag v${ZORO_VERSION} already exists"
+            # Re-run after a post-tag failure: if the existing tag already
+            # points at a commit with this exact pin+Version, recover by
+            # continuing to the CI gate/dispatch steps instead of failing.
+            existing_commit="$(git rev-parse "v${ZORO_VERSION}^{commit}")"
+            if git show "$existing_commit:Dockerfile" | grep -xF "ARG OMPIG_SLIM_REF=$TARGET" >/dev/null \
+               && git show "$existing_commit:internal/report/report.go" | grep -xF "const Version = \"$ZORO_VERSION\"" >/dev/null; then
+              echo "tag v${ZORO_VERSION} already exists at matching commit $existing_commit — continuing to CI gate/dispatch"
+              {
+                echo "pushed=true"
+                echo "commit=$existing_commit"
+              } >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::error::tag v${ZORO_VERSION} already exists but does not match ompig $TARGET / version $ZORO_VERSION"
             exit 1
           fi
           git config user.name "github-actions[bot]"
@@ -385,7 +410,9 @@ jobs:
           ZORO_VERSION: ${{ steps.decide.outputs.zoro_version }}
         run: |
           set -euo pipefail
-          if [ "$MODE" = "reconcile" ]; then ci_ref="v${ZORO_VERSION}"; else ci_ref="master"; fi
+          # Gate on the exact tagged commit in both modes (never a moved
+          # branch tip that could differ from the tag by dispatch time).
+          ci_ref="v${ZORO_VERSION}"
           tag_sha="$(git rev-parse "v${ZORO_VERSION}^{commit}")"
           url="$(gh workflow run ci.yml --ref "$ci_ref" 2>/dev/null || true)"
           id="${url##*/}"
