@@ -1,0 +1,6 @@
+.git
+bin/
+.zoro/
+*.orig
+go.mod.zoro-bak
+cmd/zoro/go.mod.zoro-bak

@@ -1,0 +1,4 @@
+bin/
+.zoro/
+*.zoro-bak
+*.orig
