@@ -1,4 +1,4 @@
-module zorocmd
+module github.com/tmih06/zoro/cmd/zoro
 
 go 1.26
 
