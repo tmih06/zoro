@@ -13,7 +13,7 @@ omp-strix ran commands from the host harness into a sidecar Docker container (`d
 ```
 host                                  zoro:latest container
 ────                                  ─────────────────────
-./run.sh  ──docker run -it──►  ompig-slim (pinned v0.1.0, baked)
+./run.sh  ──docker run -it──►  ompig-slim (pinned v0.3.0, baked)
   mounts $PWD at /workspace      zoro plugin (Go, pre-installed)
   ~/.pi in zoro-home volume      pentest toolchain (nmap, nuclei, …)
                                  /zoro <target>  →  scan starts here
@@ -21,7 +21,7 @@ host                                  zoro:latest container
 
 The image is baked at build time with, in one place:
 
-- the **ompig-slim binary built from the pinned ref** (`OMPIG_SLIM_REF`, default **`v0.1.0`** — the oldest ompig-slim release tag; bump the build-arg to move),
+- the **ompig-slim binary built from the pinned ref** (`OMPIG_SLIM_REF`, default **`v0.3.0`** — the latest ompig-slim release; bump the build-arg to move),
 - the **zoro plugin binary** built against that exact ref's staged PiG SDK and pre-installed (`ompig-slim install /opt/zoro/zoro` at image build),
 - the **full pentest toolchain** (the omp-strix sandbox image stages: ProjectDiscovery suite, sqlmap, ffuf, hydra, impacket, NetExec, semgrep, trivy, …; data-driven via `sandbox/tools-apt.txt` + `sandbox/tools-pip.txt`),
 - baked agent config: `pentest-*` specialist definitions, subagents enabled, the `pentest-red` theme.
@@ -116,7 +116,7 @@ scans/<scanId>/
 
 ```
 run.sh                  host entrypoint: build image, docker run, attach
-Dockerfile              multi-stage bake: ompig-slim@v0.1.0 + zoro + pentest tools
+Dockerfile              multi-stage bake: ompig-slim@v0.3.0 + zoro + pentest tools
 docker/                 zoro-entrypoint.sh, bootstrap-vendor.sh (ompig build helper)
 sandbox/                tools-apt.txt / tools-pip.txt / tempmail.py (pentest toolchain)
 *.go                    the zoro plugin (package zoro at repo root)
@@ -154,7 +154,7 @@ make image      # docker build -t zoro:latest .
 make run        # ./run.sh
 ```
 
-`OMPIG_SLIM_BIN=/path/to/ompig-slim make smoke` — point it at the pinned v0.1.0 binary you built from `tmih06/ompig-slim` (see the Dockerfile `ompig-build` stage for the exact recipe, including `scripts/bootstrap-vendor.sh`).
+`OMPIG_SLIM_BIN=/path/to/ompig-slim make smoke` — point it at the pinned v0.3.0 binary you built from `tmih06/ompig-slim` (see the Dockerfile `ompig-build` stage for the exact recipe, including `scripts/bootstrap-vendor.sh`).
 
 ## Port notes (omp-strix → zoro deltas)
 

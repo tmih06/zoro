@@ -1,7 +1,7 @@
 # zoro — build/test entry points.
 #
 # The extension is a Go module at the repo root built against the PiG SDK
-# staged by the pinned ompig-slim (v0.1.0). Like ompig-slim's own
+# staged by the pinned ompig-slim (v0.3.0). Like ompig-slim's own
 # extensions/herdr, the committed go.mod carries a placeholder SDK require;
 # the test/build targets add a `replace` to the staged SDK and remove it
 # afterwards (via scripts/with-sdk.sh).
@@ -35,12 +35,12 @@ build:
 	@echo "built $(BIN)"
 
 validate: build
-	@test -n "$(OMPIG_SLIM_BIN)" || { echo "set OMPIG_SLIM_BIN=/path/to/ompig-slim (pinned v0.1.0 binary)"; exit 1; }
+	@test -n "$(OMPIG_SLIM_BIN)" || { echo "set OMPIG_SLIM_BIN=/path/to/ompig-slim (pinned v0.3.0 binary)"; exit 1; }
 	$(OMPIG_SLIM_BIN) install . --validate-only --json >/dev/null && echo "source form: valid"
 	$(OMPIG_SLIM_BIN) install ./$(BIN) --validate-only --json >/dev/null && echo "binary form: valid"
 
 smoke: build
-	@test -n "$(OMPIG_SLIM_BIN)" || { echo "set OMPIG_SLIM_BIN=/path/to/ompig-slim (pinned v0.1.0 binary)"; exit 1; }
+	@test -n "$(OMPIG_SLIM_BIN)" || { echo "set OMPIG_SLIM_BIN=/path/to/ompig-slim (pinned v0.3.0 binary)"; exit 1; }
 	python3 scripts/smoke.py "$(OMPIG_SLIM_BIN)" "./$(BIN)"
 
 image:

@@ -8,19 +8,19 @@
 #   docker build -t zoro:latest .
 #   docker build --build-arg OMPIG_SLIM_REF=v0.3.0 -t zoro:latest .   # bump harness
 #
-# OMPIG_SLIM_REF defaults to v0.1.0 — the oldest ompig-slim release tag —
-# per the zoro port spec. The zoro extension is built against the SDK that
-# exact ref stages, so harness version and plugin always match.
+# OMPIG_SLIM_REF defaults to v0.3.0 — the latest ompig-slim release.
+# The zoro extension is built against the SDK that exact ref stages, so
+# harness version and plugin always match.
 
 # ---------------------------------------------------------------------------
 # Stage 0a: build the pinned ompig-slim binary from source.
-# v0.1.0's committed vendor/ tree only carries the maintained PiG sources;
+# The committed vendor/ tree only carries the maintained PiG sources;
 # bootstrap-vendor.sh (from ompig-slim HEAD) restores the pinned modules
 # without regenerating the patched PiG tree.
 # ---------------------------------------------------------------------------
 FROM golang:1.27-bookworm AS ompig-build
 SHELL ["/bin/bash", "-c"]
-ARG OMPIG_SLIM_REF=v0.1.0
+ARG OMPIG_SLIM_REF=v0.3.0
 WORKDIR /src
 RUN set -euo pipefail; \
     git init -q .; \
@@ -30,7 +30,7 @@ RUN set -euo pipefail; \
     mkdir -p scripts
 COPY docker/bootstrap-vendor.sh scripts/bootstrap-vendor.sh
 RUN bash scripts/bootstrap-vendor.sh \
-    && CGO_ENABLED=0 go build -mod=vendor -trimpath -ldflags="-s -w" -o /out/ompig-slim . \
+    && CGO_ENABLED=0 go build -mod=vendor -trimpath -ldflags="-s -w" -o /out/ompig-slim ./cmd/ompig-slim \
     && mkdir -p /sdkhome \
     && PIG_HOME=/sdkhome HOME=/sdkhome /out/ompig-slim extension init /tmp/scaffold >/dev/null \
     && ls /sdkhome/state/pigsdk/sdk-*/go.mod

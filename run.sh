@@ -36,7 +36,7 @@ for a in "$@"; do
 done
 
 if [[ "$build" == "1" ]] || ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
-  echo "zoro: building image $IMAGE (ompig-slim v0.1.0 + zoro plugin + pentest tools)…" >&2
+  echo "zoro: building image $IMAGE (ompig-slim v0.3.0 + zoro plugin + pentest tools)…" >&2
   docker build -t "$IMAGE" "$SCRIPT_DIR"
 fi
 
