@@ -1,0 +1,124 @@
+package tools
+
+import (
+	"encoding/json"
+	"github.com/tmih06/zoro/internal/store"
+	"reflect"
+	"testing"
+
+	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+)
+
+type recordingRegistrar struct {
+	order   []string
+	gated   map[string]bool
+	schemas map[string]sdk.Schema
+	descs   map[string]string
+}
+
+func (r *recordingRegistrar) Tool(name, label, desc string, schema sdk.Schema, h Handler) {
+	r.order = append(r.order, name)
+	r.gated[name] = false
+	r.schemas[name] = schema
+	r.descs[name] = desc
+}
+
+func (r *recordingRegistrar) ScanTool(name, label, desc string, schema sdk.Schema, h ScanHandler) {
+	r.order = append(r.order, name)
+	r.gated[name] = true
+	r.schemas[name] = schema
+	r.descs[name] = desc
+}
+
+func TestRegistrationGolden(t *testing.T) {
+	r := &recordingRegistrar{gated: map[string]bool{}, schemas: map[string]sdk.Schema{}, descs: map[string]string{}}
+	registerAll(r, newScriptedExecutor())
+	if !reflect.DeepEqual(r.order, ZoroToolNames) {
+		t.Fatalf("registration order mismatch:\n got %v\nwant %v", r.order, ZoroToolNames)
+	}
+	wantGated := map[string]bool{
+		"create_note": true, "list_notes": true, "get_note": true, "update_note": true, "delete_note": true,
+		"record_coverage": true, "update_coverage": true, "list_coverage": true,
+		"get_threat_model": true, "save_threat_model": true, "amend_threat_model": true,
+		"create_vulnerability_report": true, "create_dependency_report": true,
+		"update_vulnerability_report": true, "list_reports": true, "get_report": true, "disprove_report": true,
+		"record_artifact": true, "list_artifacts": true, "record_attack_hop": true, "get_attack_path": true,
+		"update_plan": true, "get_plan": true, "finish_scan": true, "thought": true,
+		"record_candidate": true, "submit_verdict": true, "record_signal": true, "list_signals": true,
+		"ack_signal": true, "record_degradation": true, "list_degradation": true,
+		"register_egress": true, "list_egress": true,
+	}
+	gotGated := map[string]bool{}
+	for name, g := range r.gated {
+		if g {
+			gotGated[name] = true
+		}
+	}
+	if !reflect.DeepEqual(gotGated, wantGated) {
+		t.Fatalf("gated set mismatch:\n got %v\nwant %v", gotGated, wantGated)
+	}
+	// Spot-check schemas byte-shape: required fields survive registration.
+	for tool, wantReq := range map[string][]string{
+		"create_note":      {"title", "content"},
+		"finish_scan":      {"executive_summary"},
+		"record_candidate": {"class", "witness"},
+	} {
+		schema := r.schemas[tool]
+		reqRaw := schema["required"]
+		var req []string
+		if arr, ok := reqRaw.([]any); ok {
+			for _, v := range arr {
+				req = append(req, v.(string))
+			}
+		} else if arr, ok := reqRaw.([]string); ok {
+			req = arr
+		}
+		if !reflect.DeepEqual(req, wantReq) {
+			t.Errorf("%s required = %v, want %v", tool, req, wantReq)
+		}
+		if r.descs[tool] == "" {
+			t.Errorf("%s description empty", tool)
+		}
+	}
+}
+
+func TestHandlerViaHostCall(t *testing.T) {
+	bound := boundForTest(t)
+	capReg := &handlerCapture{handlers: map[string]Handler{}, scanHandlers: map[string]ScanHandler{}}
+	registerAll(capReg, newScriptedExecutor())
+
+	create := capReg.scanHandlers["create_note"]
+	if create == nil {
+		t.Fatal("create_note scan handler not captured")
+	}
+	out := create(&hostCall{params: map[string]any{"title": "n1", "content": "hello"}, caller: "tester"}, bound)
+	var m map[string]any
+	if err := json.Unmarshal([]byte(out), &m); err != nil {
+		t.Fatalf("create_note output: %v (%s)", err, out)
+	}
+	if m["success"] != true || m["note_id"] == nil {
+		t.Fatalf("create_note = %v", m)
+	}
+	// Gated handler with the bound store sees the note the handler wrote.
+	if notes := bound.ListNotes(); len(notes) != 1 || notes[0].Agent != "tester" {
+		t.Fatalf("notes = %+v", notes)
+	}
+	// Non-gated handler through the same capture.
+	think := capReg.handlers["think"]
+	if got := think(&hostCall{params: map[string]any{"thought": "plan"}}); got == "" {
+		t.Fatal("think returned empty")
+	}
+}
+
+func boundForTest(t *testing.T) *store.Scan {
+	t.Helper()
+	st := store.NewStore(t.TempDir(), "k")
+	if _, err := st.BeginScan("example.com", "quick", true); err != nil {
+		t.Fatal(err)
+	}
+	bound, err := st.BoundScan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bound
+}

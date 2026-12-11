@@ -282,8 +282,8 @@ COPY --from=wpscan /usr/local/bin/ /usr/local/bin/
 RUN groupadd -r agent && useradd -m -g agent -d /home/agent agent
 COPY --from=ompig-build /out/ompig-slim /usr/local/bin/ompig-slim
 COPY --from=zoro-build /out/zoro /opt/zoro/zoro
-COPY assets/agents/ /home/agent/.pi/agent/agents/
-COPY assets/themes/pentest-red.json /home/agent/.pi/agent/themes/pentest-red.json
+COPY internal/prompt/assets/agents/ /home/agent/.pi/agent/agents/
+COPY internal/prompt/assets/themes/pentest-red.json /home/agent/.pi/agent/themes/pentest-red.json
 COPY docker/zoro-entrypoint.sh /usr/local/bin/zoro-entrypoint
 RUN chmod 755 /usr/local/bin/zoro-entrypoint /opt/zoro/zoro /usr/local/bin/ompig-slim \
     && mkdir -p /workspace /tmp/zoro-scratch \

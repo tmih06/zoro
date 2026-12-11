@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"os"
 
-	zoro "github.com/tmih06/zoro"
+	zoro "github.com/tmih06/zoro/internal/zoro"
 )
 
 func main() {
