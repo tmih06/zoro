@@ -76,14 +76,15 @@ jobs:
       - name: Pinned harness version
         run: |
           set -euo pipefail
-          version="$(docker run --rm zoro:ci ompig-slim --version)"
+          # Image ENTRYPOINT already execs ompig-slim; pass only its args.
+          version="$(docker run --rm zoro:ci --version)"
           echo "ompig-slim in image: $version"
           test "$version" = "${OMPIG_REF#v}"
 
       - name: Baked plugin validates (47 tools, /zoro + /strix)
         run: |
           set -euo pipefail
-          docker run --rm zoro:ci ompig-slim install /opt/zoro/zoro --validate-only --json > /tmp/validate.json
+          docker run --rm zoro:ci install /opt/zoro/zoro --validate-only --json > /tmp/validate.json
           python3 - <<'PY'
           import json
           d = json.load(open("/tmp/validate.json"))
