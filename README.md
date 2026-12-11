@@ -31,13 +31,15 @@ Inside the container there is no docker hop: `bash`/`terminal`/`python` execute 
 ## Run it
 
 ```bash
-./run.sh                 # build image if needed, enter ompig-slim in the container
+./run.sh                 # pull image if needed, enter ompig-slim in the container
 ./run.sh --build         # force rebuild
 ./run.sh shell           # plain bash inside the container
 cd /path/to/target && /path/to/zoro/run.sh
 ```
 
 Your current directory is bind-mounted at `/workspace` — treat it as the read-only target checkout (agents copy to `/tmp/zoro-scratch` to patch/verify). Logins, sessions, and settings persist in the `zoro-home` Docker volume (`~/.pi`); override with `ZORO_HOME_VOL`. Provider API keys present on the host are forwarded into the container.
+
+If a newer image has been published to GHCR since you last pulled, `run.sh` compares digests at startup and **asks** (`Pull update now? [y/N]`, default no) before pulling it; answering no uses your existing local image. Set `ZORO_NO_UPDATE_CHECK=1` to skip the check entirely, or `./run.sh --build` to force a local build from this checkout instead.
 
 Then, inside ompig-slim:
 

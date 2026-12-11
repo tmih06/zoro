@@ -18,6 +18,8 @@
 #   ZORO_IMAGE     image tag (default: ghcr.io/tmih06/zoro:latest)
 #   ZORO_HOME_VOL  named volume for ~/.pi (default: zoro-home) — persists
 #                  logins, sessions, and settings across runs
+#   ZORO_NO_UPDATE_CHECK=1
+#                  skip the newer-image check/prompt on startup
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -35,6 +37,37 @@ for a in "$@"; do
   fi
 done
 
+# --- update check ------------------------------------------------------------
+# If the image already exists locally, compare its registry digest with the
+# published one and ask before pulling a newer image. Best-effort: any
+# failure (offline, local-only tag, no buildx) silently keeps the local
+# image. ZORO_NO_UPDATE_CHECK=1 skips the check entirely.
+
+short_digest() {
+  local d="$1"
+  if [[ ${#d} -gt 19 ]]; then printf '%s…' "${d:0:19}"; else printf '%s' "$d"; fi
+}
+
+local_image_digest() {
+  docker image inspect "$IMAGE" --format '{{range .RepoDigests}}{{println .}}{{end}}' 2>/dev/null \
+    | sed -n 's/.*@\(sha256:[0-9a-fA-F]*\).*/\1/p' \
+    | head -n 1
+}
+
+remote_image_digest() {
+  docker buildx imagetools inspect "$IMAGE" 2>/dev/null \
+    | awk '/^Digest:/ { print $2; exit }'
+}
+
+offer_image_update() {
+  local local_digest="$1" remote_digest="$2" answer=""
+  printf 'zoro: newer image available for %s (%s -> %s). Pull update now? [y/N] ' \
+    "$IMAGE" "$(short_digest "$local_digest")" "$(short_digest "$remote_digest")" >&2
+  IFS= read -r answer 2>/dev/null </dev/tty || answer=""
+  answer="$(printf '%s' "$answer" | tr '[:upper:]' '[:lower:]')"
+  [[ "$answer" == "y" || "$answer" == "yes" ]]
+}
+
 if [[ "$build" == "1" ]]; then
   echo "zoro: building image $IMAGE (ompig-slim v0.3.0 + zoro plugin + pentest tools)…" >&2
   docker build -t "$IMAGE" "$SCRIPT_DIR"
@@ -43,6 +76,23 @@ elif ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
   if ! docker pull "$IMAGE"; then
     echo "zoro: pull failed — building locally instead" >&2
     docker build -t "$IMAGE" "$SCRIPT_DIR"
+  fi
+elif [[ "${ZORO_NO_UPDATE_CHECK:-0}" != "1" ]]; then
+  local_digest="$(local_image_digest)"
+  remote_digest="$(remote_image_digest)"
+  if [[ -n "$local_digest" && -n "$remote_digest" && "$local_digest" != "$remote_digest" ]]; then
+    if [[ -t 0 ]]; then
+      if offer_image_update "$local_digest" "$remote_digest"; then
+        echo "zoro: pulling $IMAGE …" >&2
+        if ! docker pull "$IMAGE"; then
+          echo "zoro: update pull failed — continuing with existing local image" >&2
+        fi
+      else
+        echo "zoro: continuing with existing local image" >&2
+      fi
+    else
+      echo "zoro: newer image available for $IMAGE — continuing with local image (run interactively to be prompted, or: docker pull $IMAGE)" >&2
+    fi
   fi
 fi
 

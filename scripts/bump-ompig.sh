@@ -36,7 +36,7 @@ current_pin() {
 }
 
 next_zoro_version() {
-  local ref="$1" base esc max seen tag n
+  local ref="$1" base esc max tag n
   [[ "$ref" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] \
     || die "bad ompig ref: $ref (want vX.Y.Z[-suffix])"
   base="${ref#v}"
