@@ -242,12 +242,11 @@ func (s Scope) ProseViolations(text string) []string {
 	return violations
 }
 
-// ScopeFor builds the Scope for a scan from this store (migration adapter;
-// the Scan refactor replaces it with (*Scan).Scope()).
+// ScopeFor builds the Scope for a scan from this store.
 func (s *Store) ScopeFor(scan *ActiveScan) Scope {
 	var egress []string
-	if s.scanPath != "" {
-		for _, e := range s.ListEgress() {
+	if bound, err := s.BoundScan(); err == nil {
+		for _, e := range bound.ListEgress() {
 			egress = append(egress, e.Host)
 		}
 	}

@@ -114,11 +114,11 @@ Before calling: list_reports to confirm what was filed, and list_coverage(outcom
 		}, "executive_summary"),
 		func(ctx sdk.Context, params map[string]any) (any, error) {
 			sc := ResolveScope(ctx)
-			st := sc.Store.ForScan()
-			if st.scanPath == "" {
+			st, err := sc.Store.BoundScan()
+			if err != nil {
 				return noScan(), nil
 			}
-			scan := sc.Store.ActiveScan()
+			scan := st.Record()
 			allReports := st.ListReports()
 			var reports, disproven []Report
 			for _, r := range allReports {
@@ -219,9 +219,9 @@ Before calling: list_reports to confirm what was filed, and list_coverage(outcom
 			resp := map[string]any{
 				"success":           true,
 				"message":           finalMsg(forcedGaps != nil),
-				"report_sarif_path": filepath.Join(st.scanPath, "final-report.sarif"),
-				"report_path":       filepath.Join(st.scanPath, "final-report.md"),
-				"report_json_path":  filepath.Join(st.scanPath, "final-report.json"),
+				"report_sarif_path": filepath.Join(st.Dir(), "final-report.sarif"),
+				"report_path":       filepath.Join(st.Dir(), "final-report.md"),
+				"report_json_path":  filepath.Join(st.Dir(), "final-report.json"),
 				"findings":          len(reports), "coverage_entries": len(coverage), "open_follow_ups": len(open),
 			}
 			if forcedGaps != nil {

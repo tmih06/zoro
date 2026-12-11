@@ -96,29 +96,28 @@ func TestDangerousAndScopeGuards(t *testing.T) {
 		t.Fatal("env exfil must be blocked")
 	}
 	dir := t.TempDir()
-	st := &Store{ProjectRoot: dir, Key: "testkey"}
+	st := NewStore(dir, "testkey")
 	scan, err := st.BeginScan("example.com", "standard", true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sst := st.ForScan()
-	if v := CommandScopeViolations("curl https://evil.com/x", sst, scan); len(v) != 1 {
+	if v := CommandScopeViolations("curl https://evil.com/x", st, scan); len(v) != 1 {
 		t.Fatalf("evil.com must violate: %v", v)
 	}
-	if v := CommandScopeViolations("curl https://api.example.com/x", sst, scan); len(v) != 0 {
+	if v := CommandScopeViolations("curl https://api.example.com/x", st, scan); len(v) != 0 {
 		t.Fatalf("subdomain must be allowed: %v", v)
 	}
-	if v := CommandScopeViolations("curl http://127.0.0.1:8080/", sst, scan); len(v) != 0 {
+	if v := CommandScopeViolations("curl http://127.0.0.1:8080/", st, scan); len(v) != 0 {
 		t.Fatalf("loopback allowed: %v", v)
 	}
-	if v := CommandScopeViolations("cat package.json && curl https://169.254.169.254/", sst, scan); len(v) != 1 {
+	if v := CommandScopeViolations("cat package.json && curl https://169.254.169.254/", st, scan); len(v) != 1 {
 		t.Fatalf("metadata IP must violate exactly once: %v", v)
 	}
 }
 
 func TestStoreRoundTrip(t *testing.T) {
 	dir := t.TempDir()
-	st := &Store{ProjectRoot: dir, Key: "sess1"}
+	st := NewStore(dir, "sess1")
 	scan, err := st.BeginScan("example.com", "quick", true)
 	if err != nil {
 		t.Fatal(err)
@@ -126,8 +125,11 @@ func TestStoreRoundTrip(t *testing.T) {
 	if st.ActiveScan() == nil || st.ActiveScan().ScanID != scan.ScanID {
 		t.Fatal("active scan mismatch")
 	}
-	sst := st.ForScan()
-	n, err := sst.AddNote(&Note{Title: "t", Content: "c", Category: "findings", Tags: []string{"x"}, Agent: "agent1"})
+	sst, err := st.BoundScan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := sst.CreateNote(&Note{Title: "t", Content: "c", Category: "findings", Tags: []string{"x"}, Agent: "agent1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,8 +140,7 @@ func TestStoreRoundTrip(t *testing.T) {
 		t.Fatal("list notes")
 	}
 	// Threat model.
-	tm := &ThreatModel{Target: "https://Example.com/login", Model: "m", Agent: "a"}
-	if err := sst.PutThreatModel(tm); err != nil {
+	if err := sst.SaveThreatModel("https://Example.com/login", "m", "a"); err != nil {
 		t.Fatal(err)
 	}
 	if got := sst.GetThreatModel("example.com/login"); got == nil || got.Model != "m" {
@@ -149,7 +150,7 @@ func TestStoreRoundTrip(t *testing.T) {
 	if ok, missing := ValidateWitness("XSS", map[string]any{"render_context": "html"}); ok || len(missing) != 2 {
 		t.Fatalf("witness validation: ok=%v missing=%v", ok, missing)
 	}
-	cand, err := sst.AddCandidate(&Candidate{Class: "XSS", Status: "pending", Witness: map[string]any{}, CreatedBy: "hunter"})
+	cand, err := sst.RecordCandidate("XSS", map[string]any{"render_context": "html", "encoding_observed": "none", "witness_payload": "<script>"}, nil, "hunter")
 	if err != nil || cand.ID != "XSS-01" {
 		t.Fatalf("candidate id: %+v err=%v", cand, err)
 	}
@@ -172,7 +173,7 @@ func TestStoreRoundTrip(t *testing.T) {
 	if rep["id"] != "vuln-0001" {
 		t.Fatalf("report id: %v", rep["id"])
 	}
-	if _, err := os.Stat(filepath.Join(sst.scanPath, "reports", "vuln-0001.md")); err != nil {
+	if _, err := os.Stat(filepath.Join(sst.Dir(), "reports", "vuln-0001.md")); err != nil {
 		t.Fatalf("report md sibling: %v", err)
 	}
 	// EndScan rotates active.json and stamps ended.json.

@@ -337,10 +337,9 @@ func (z *zoroExt) toolCallGuard(ctx sdk.Context, data map[string]any) (any, erro
 		if reason := dangerousCommandReason(cmd); reason != "" {
 			return blockReason("Blocked by scan safety guardrail: " + reason)
 		}
-		st := sc.Store.ForScan()
-		if st.scanPath != "" {
-			if scan := sc.Store.ActiveScan(); scan != nil {
-				if violations := CommandScopeViolations(cmd, st, scan); len(violations) > 0 {
+		if bound, err := sc.Store.BoundScan(); err == nil && bound.Live() {
+			{
+				if violations := bound.Scope().CommandViolations(cmd); len(violations) > 0 {
 					return blockReason(fmt.Sprintf("Bash command references out-of-scope host(s): %s. Scope is the scan target(s) plus register_egress-declared infrastructure — declare the endpoint with register_egress if it is legitimate infra.", strings.Join(violations, ", ")))
 				}
 			}
@@ -356,59 +355,12 @@ func captureToolResult(ctx sdk.Context, data map[string]any) {
 	if toolName == "" {
 		return
 	}
-	switch toolName {
-	case "bash", "scan", "python", "terminal":
-	default:
-		return
-	}
 	sc := ResolveScope(ctx)
-	st := sc.Store.ForScan()
-	if st.scanPath == "" {
-		return
-	}
-	text := toolResultText(data)
-	if strings.TrimSpace(text) == "" {
-		return
-	}
-	dir := filepath.Join(st.scanPath, "raw-output")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return
-	}
-	name := fmt.Sprintf("%s-%s-%s.txt", strconv36(nowUnixMilli()), toolName, randHex(3))
-	if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
-		return
-	}
-	// Keep the newest 50 captures.
-	entries, err := os.ReadDir(dir)
+	bound, err := sc.Store.BoundScan()
 	if err != nil {
 		return
 	}
-	var names []string
-	for _, e := range entries {
-		if !e.IsDir() {
-			names = append(names, e.Name())
-		}
-	}
-	for len(names) > 50 {
-		oldest := names[0]
-		for _, n := range names {
-			if n < oldest {
-				oldest = n
-			}
-		}
-		_ = os.Remove(filepath.Join(dir, oldest))
-		names = removeString(names, oldest)
-	}
-}
-
-func removeString(in []string, s string) []string {
-	out := in[:0]
-	for _, v := range in {
-		if v != s {
-			out = append(out, v)
-		}
-	}
-	return out
+	bound.CaptureToolOutput(toolName, toolResultText(data))
 }
 
 func toolResultText(data map[string]any) string {

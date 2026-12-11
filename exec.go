@@ -14,7 +14,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -117,21 +116,18 @@ func isBinaryText(s string) bool {
 }
 
 // BoundOutput applies the timeout suffix and binary preview rules.
-// store may be nil (no raw-output saving then).
-func BoundOutput(store *Store, raw string, timedOut bool, timeoutS int) (string, string) {
+// scan may be nil (no raw-output saving then).
+func BoundOutput(scan *Scan, raw string, timedOut bool, timeoutS int) (string, string) {
 	suffix := ""
 	if timedOut {
 		suffix = fmt.Sprintf("\n\n[command timed out after %ds — partial output shown]", timeoutS)
 	}
 	if isBinaryText(raw) {
 		savedTo := ""
-		if store != nil && store.scanPath != "" {
-			dir := filepath.Join(store.scanPath, "raw-output")
-			if err := os.MkdirAll(dir, 0o700); err == nil {
-				name := fmt.Sprintf("cmd-%s.bin", strconv36(time.Now().UnixMilli()))
-				if err := os.WriteFile(filepath.Join(dir, name), []byte(raw), 0o600); err == nil {
-					savedTo = filepath.Join(dir, name)
-				}
+		if scan != nil {
+			name := fmt.Sprintf("cmd-%s.bin", strconv36(time.Now().UnixMilli()))
+			if saved, err := scan.WriteRawOutput(name, []byte(raw)); err == nil {
+				savedTo = saved
 			}
 		}
 		preview := raw

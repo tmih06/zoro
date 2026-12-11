@@ -4,6 +4,7 @@ package zoro
 // candidates/verdicts, degradation, egress, thought, totp, login stub.
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -25,17 +26,15 @@ Deduped on kind+value+scope. Hunters replay sibling artifacts for BOLA/IDOR swee
 			if !ok {
 				return noScan(), nil
 			}
-			kind := pStr(params, "kind")
-			value := pStr(params, "value")
-			scope := pStr(params, "scope")
-			if existing := st.FindArtifact(kind, value, scope); existing != nil {
-				return jstr(map[string]any{"success": true, "artifact_id": existing.ID, "deduped": true}), nil
-			}
-			a, err := st.AddArtifact(&Artifact{
-				Kind: kind, Value: value, Source: pStr(params, "source"), Scope: scope, Agent: CallerAgent(ctx),
+			a, deduped, err := st.RecordArtifact(&Artifact{
+				Kind: pStr(params, "kind"), Value: pStr(params, "value"), Source: pStr(params, "source"),
+				Scope: pStr(params, "scope"), Agent: CallerAgent(ctx),
 			})
 			if err != nil {
 				return errJSON(err.Error()), nil
+			}
+			if deduped {
+				return jstr(map[string]any{"success": true, "artifact_id": a.ID, "deduped": true}), nil
 			}
 			return jstr(map[string]any{"success": true, "artifact_id": a.ID}), nil
 		})
@@ -72,7 +71,7 @@ Node types: surface | vulnerability | credential | access | objective. Hop types
 			if !ok {
 				return noScan(), nil
 			}
-			h, err := st.AddAttackHop(&AttackHop{
+			h, err := st.RecordAttackHop(&AttackHop{
 				From: pStr(params, "from"), To: pStr(params, "to"),
 				Via: pStr(params, "via"), Evidence: pStr(params, "evidence"), Agent: CallerAgent(ctx),
 			})
@@ -129,60 +128,24 @@ Each task: { id, content, status: pending|in_progress|completed|blocked }. Ids a
 			if !ok {
 				return errJSON("tasks must be an array"), nil
 			}
-			scan := ResolveScope(ctx).Store.ActiveScan()
-			scope := st.ScopeFor(scan)
-			var errors []string
-			seen := map[string]bool{}
-			var tasks []PlanTask
-			now := isoNow()
-			existing := map[string]PlanTask{}
-			for _, t := range st.GetPlan() {
-				existing[t.ID] = t
-			}
+			var rawTasks []PlanTask
 			for _, item := range raw {
 				r, _ := item.(map[string]any)
 				if r == nil {
 					continue
 				}
-				id := strings.TrimSpace(pStr(r, "id"))
-				if id == "" {
-					id = "task-" + strconv36(nowUnixMilli())
-				}
-				if seen[id] {
-					errors = append(errors, fmt.Sprintf("Duplicate task id '%s'", id))
-					continue
-				}
-				seen[id] = true
-				content := strings.TrimSpace(pStr(r, "content"))
-				outOfScope := scope.ProseViolations(content)
-				if len(outOfScope) > 0 {
-					errors = append(errors, fmt.Sprintf("Task '%s' references out-of-scope host(s): %s", id, strings.Join(outOfScope, ", ")))
-				}
-				status := pStr(r, "status")
-				switch status {
-				case "pending", "in_progress", "completed", "blocked":
-				default:
-					status = "pending"
-				}
-				created := now
-				if prev, ok := existing[id]; ok {
-					created = prev.CreatedAt
-				}
-				tasks = append(tasks, PlanTask{
-					ID: id, Content: content, Status: status,
-					Agent: CallerAgent(ctx), CreatedAt: created, UpdatedAt: now,
+				rawTasks = append(rawTasks, PlanTask{
+					ID: pStr(r, "id"), Content: pStr(r, "content"), Status: pStr(r, "status"),
 				})
 			}
-			if len(errors) > 0 {
-				return jstr(map[string]any{"success": false, "error": "Plan validation failed", "errors": errors}), nil
-			}
-			if tasks == nil {
-				tasks = []PlanTask{}
-			}
-			if err := st.PutPlan(tasks); err != nil {
+			if err := st.ReplacePlan(rawTasks, CallerAgent(ctx)); err != nil {
+				var pve *PlanValidationError
+				if errors.As(err, &pve) {
+					return jstr(map[string]any{"success": false, "error": "Plan validation failed", "errors": pve.Messages}), nil
+				}
 				return errJSON(err.Error()), nil
 			}
-			return jstr(map[string]any{"success": true, "task_count": len(tasks)}), nil
+			return jstr(map[string]any{"success": true, "task_count": len(rawTasks)}), nil
 		})
 
 	reg("get_plan", "Get Plan", `Read the scan's structured task plan — the current decomposition of the engagement into ordered work items with statuses.`,
@@ -208,14 +171,9 @@ Signals are the scan's event feed: when you find something that changes the atta
 			if !ok {
 				return noScan(), nil
 			}
-			kind := strings.ToLower(pStr(params, "kind"))
-			detail := strings.TrimSpace(pStr(params, "detail"))
-			if detail == "" {
-				return errJSON("detail is required"), nil
-			}
-			sig, err := st.AddSignal(&Signal{
-				Kind: kind, Detail: detail,
-				SuggestedAction: strings.TrimSpace(pStr(params, "suggested_action")),
+			sig, err := st.RecordSignal(&Signal{
+				Kind: pStr(params, "kind"), Detail: pStr(params, "detail"),
+				SuggestedAction: pStr(params, "suggested_action"),
 				Agent:           CallerAgent(ctx),
 			})
 			if err != nil {
@@ -231,10 +189,12 @@ Signals are the scan's event feed: when you find something that changes the atta
 			if !ok {
 				return noScan(), nil
 			}
-			sigs := st.ListSignals(nil)
+			var sigs []Signal
 			if _, present := params["acked"]; present {
 				want := pBool(params, "acked")
 				sigs = st.ListSignals(&want)
+			} else {
+				sigs = st.ListSignals(nil)
 			}
 			rows := make([]map[string]any, 0, len(sigs))
 			for _, s := range sigs {
@@ -275,22 +235,8 @@ Required witness fields per class (see WITNESS_SCHEMAS): INJECTION needs slot_ty
 			if !ok {
 				return noScan(), nil
 			}
-			cls := strings.ToUpper(pStr(params, "class"))
-			valid := map[string]bool{"INJECTION": true, "XSS": true, "AUTH": true, "AUTHZ": true, "SSRF": true, "MISC": true}
-			if !valid[cls] {
-				return errJSON(fmt.Sprintf("Invalid class '%s'. Must be one of: INJECTION, XSS, AUTH, AUTHZ, SSRF, MISC", cls)), nil
-			}
-			witness, ok := params["witness"].(map[string]any)
-			if !ok {
-				return errJSON("witness object is required"), nil
-			}
-			if validW, missing := ValidateWitness(cls, witness); !validW {
-				return errJSON(fmt.Sprintf("Missing witness fields for %s: %s", cls, strings.Join(missing, ", "))), nil
-			}
-			cand, err := st.AddCandidate(&Candidate{
-				Class: cls, Status: "pending", Witness: witness,
-				EvidenceRefs: pStrList(params, "evidence_refs"), CreatedBy: CallerAgent(ctx),
-			})
+			witness, _ := params["witness"].(map[string]any)
+			cand, err := st.RecordCandidate(pStr(params, "class"), witness, pStrList(params, "evidence_refs"), CallerAgent(ctx))
 			if err != nil {
 				return errJSON(err.Error()), nil
 			}
@@ -312,44 +258,18 @@ Use this after testing a candidate from the queue. Confirmed requires a working 
 			if !ok {
 				return noScan(), nil
 			}
-			candidateID := strings.TrimSpace(pStr(params, "candidate_id"))
-			verdict := strings.ToLower(pStr(params, "verdict"))
-			poeLevel := int(pNum(params, "poe_level", 0))
-			baselineControl := strings.TrimSpace(pStr(params, "baseline_control"))
-			whatWeTried := strings.TrimSpace(pStr(params, "what_we_tried"))
-			candidate := st.GetCandidate(candidateID)
-			if candidate == nil {
-				return errJSON(fmt.Sprintf("Candidate '%s' not found", candidateID)), nil
-			}
-			if verdict == "confirmed" && poeLevel < 3 {
-				return errJSON("confirmed requires PoE level 3+ (data extraction or JS execution)"), nil
-			}
-			if verdict == "confirmed" && baselineControl == "" {
-				return errJSON("baseline_control is required for confirmed verdicts"), nil
-			}
-			if (verdict == "rejected" || verdict == "inconclusive") && whatWeTried == "" {
-				return errJSON("what_we_tried is required for rejected/inconclusive verdicts"), nil
-			}
-			v, err := st.AddVerdict(&Verdict{
-				CandidateID: candidateID, Verdict: verdict, PoeLevel: poeLevel,
-				BaselineControl: baselineControl, WhatWeTried: whatWeTried, Agent: CallerAgent(ctx),
+			v, status, err := st.SubmitVerdict(VerdictInput{
+				CandidateID:     strings.TrimSpace(pStr(params, "candidate_id")),
+				Verdict:         pStr(params, "verdict"),
+				PoeLevel:        int(pNum(params, "poe_level", 0)),
+				BaselineControl: pStr(params, "baseline_control"),
+				WhatWeTried:     pStr(params, "what_we_tried"),
+				Agent:           CallerAgent(ctx),
 			})
 			if err != nil {
 				return errJSON(err.Error()), nil
 			}
-			switch verdict {
-			case "confirmed":
-				candidate.Status = "exploited"
-			case "rejected":
-				candidate.Status = "false_positive"
-			default:
-				candidate.Status = "pending"
-			}
-			candidate.UpdatedAt = isoNow()
-			if err := st.PutCandidate(candidate); err != nil {
-				return errJSON(err.Error()), nil
-			}
-			return jstr(map[string]any{"success": true, "verdict_id": v.ID, "candidate_status": candidate.Status}), nil
+			return jstr(map[string]any{"success": true, "verdict_id": v.ID, "candidate_status": status}), nil
 		})
 }
 
@@ -364,17 +284,7 @@ func regEgressEtc(reg regFunc) {
 			if !ok {
 				return noScan(), nil
 			}
-			reason := strings.TrimSpace(pStr(params, "reason"))
-			valid := false
-			for _, r := range DegradationReasons {
-				if r == reason {
-					valid = true
-				}
-			}
-			if !valid {
-				return errJSON(fmt.Sprintf("Invalid reason '%s'. Must be one of: %s", reason, strings.Join(DegradationReasons, ", "))), nil
-			}
-			d, err := st.AddDegradation(&Degradation{Reason: reason, Detail: pStr(params, "detail"), Agent: CallerAgent(ctx)})
+			d, err := st.RecordDegradation(&Degradation{Reason: strings.TrimSpace(pStr(params, "reason")), Detail: pStr(params, "detail"), Agent: CallerAgent(ctx)})
 			if err != nil {
 				return errJSON(err.Error()), nil
 			}
@@ -416,23 +326,17 @@ Egress endpoints are infrastructure, never targets: public hosts only — intern
 			if len(hosts) == 0 {
 				return errJSON("hosts is required"), nil
 			}
+			regs, skipped, err := st.RegisterEgress(hosts, purpose, CallerAgent(ctx))
+			if err != nil {
+				return errJSON(err.Error()), nil
+			}
 			var registered []map[string]any
-			var skipped []string
-			for _, raw := range hosts {
-				host := NormalizeHost(raw)
-				if host == "" || !IsPublicEgressHost(host) {
-					skipped = append(skipped, raw)
-					continue
+			for _, r := range regs {
+				row := map[string]any{"id": r.Endpoint.ID, "host": r.Endpoint.Host, "purpose": r.Endpoint.Purpose}
+				if r.Deduped {
+					row["deduped"] = true
 				}
-				if existing := st.FindEgress(host); existing != nil {
-					registered = append(registered, map[string]any{"id": existing.ID, "host": existing.Host, "purpose": existing.Purpose, "deduped": true})
-					continue
-				}
-				ep, err := st.AddEgress(&EgressEndpoint{Host: host, Purpose: purpose, Agent: CallerAgent(ctx)})
-				if err != nil {
-					return errJSON(err.Error()), nil
-				}
-				registered = append(registered, map[string]any{"id": ep.ID, "host": ep.Host, "purpose": ep.Purpose})
+				registered = append(registered, row)
 			}
 			resp := map[string]any{"success": true, "registered": registered}
 			if len(skipped) > 0 {
@@ -480,7 +384,7 @@ Use this when you're about to make a non-trivial decision: which vuln class to t
 				return errJSON("hypothesis, evidence, and next_action are all required"), nil
 			}
 			title := "Thought: " + truncateRunes(hypothesis, 60)
-			n, err := st.AddNote(&Note{
+			n, err := st.CreateNote(&Note{
 				Category: "finding", Title: title,
 				Content: fmt.Sprintf("**Hypothesis:** %s\n\n**Evidence:** %s\n\n**Next action:** %s", hypothesis, evidence, nextAction),
 				Tags:    []string{"thought"}, Agent: CallerAgent(ctx),

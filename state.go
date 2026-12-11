@@ -42,7 +42,6 @@ import (
 type Store struct {
 	ProjectRoot string
 	Key         string // session key; "" = legacy flat .zoro root
-	scanPath    string // bound scan dir (see ForScan); "" for the session-level store
 }
 
 func isoNow() string {
@@ -156,19 +155,6 @@ var validIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 
 func validID(id string) bool { return validIDRe.MatchString(id) }
 
-func writeEntry[T any](s *Store, bucket, prefix string, value *T, idOf func(*T) *string) (string, error) {
-	id := prefix + "-" + randHex(4)
-	*idOf(value) = id // assign BEFORE serialize — the file carries its own id
-	data, err := json.MarshalIndent(value, "", "  ")
-	if err != nil {
-		return "", err
-	}
-	if err := s.atomicWrite(filepath.Join(s.scanPath, bucket, id+".json"), data); err != nil {
-		return "", err
-	}
-	return id, nil
-}
-
 // --- active scan lifecycle --------------------------------------------------
 
 // ActiveScan is the active.json record.
@@ -248,7 +234,7 @@ func (s *Store) ResumableScan() *ActiveScan {
 }
 
 // ScanDir resolves the current scan directory (active, else rotated .last).
-func (s *Store) ScanDir() string {
+func (s *Store) scanDir() string {
 	if a := s.readActiveScan(s.activeFile()); a != nil {
 		return a.Dir
 	}
@@ -258,13 +244,7 @@ func (s *Store) ScanDir() string {
 	return ""
 }
 
-// withScanDir returns a clone of s bound to dir (the current scan dir).
-// Tool handlers call s.ForScan() to get a store whose writes land in the scan.
-func (s *Store) ForScan() *Store {
-	clone := *s
-	clone.scanPath = s.ScanDir()
-	return &clone
-}
+// Tool handlers obtain the bound handle via Store.BoundScan (see scan.go).
 
 // --- notes ------------------------------------------------------------------
 
@@ -277,52 +257,6 @@ type Note struct {
 	Agent     string   `json:"agent"`
 	CreatedAt string   `json:"createdAt"`
 	UpdatedAt string   `json:"updatedAt"`
-}
-
-func (s *Store) AddNote(n *Note) (*Note, error) {
-	n.CreatedAt, n.UpdatedAt = isoNow(), isoNow()
-	if n.Tags == nil {
-		n.Tags = []string{}
-	}
-	if _, err := writeEntry(s, "notes", "note", n, func(v *Note) *string { return &v.ID }); err != nil {
-		return nil, err
-	}
-	return n, nil
-}
-
-func (s *Store) ListNotes() []Note {
-	out := listJSON[Note](filepath.Join(s.scanPath, "notes"))
-	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt < out[j].CreatedAt })
-	return out
-}
-
-func (s *Store) GetNote(id string) *Note {
-	if !validID(id) {
-		return nil
-	}
-	n, ok := readJSONFile[Note](filepath.Join(s.scanPath, "notes", id+".json"))
-	if !ok {
-		return nil
-	}
-	return n
-}
-
-func (s *Store) PutNote(n *Note) error {
-	if !validID(n.ID) {
-		return fmt.Errorf("invalid note id")
-	}
-	data, err := json.MarshalIndent(n, "", "  ")
-	if err != nil {
-		return err
-	}
-	return s.atomicWrite(filepath.Join(s.scanPath, "notes", n.ID+".json"), data)
-}
-
-func (s *Store) DeleteFile(bucket, id string) {
-	if !validID(bucket) || !validID(id) {
-		return
-	}
-	_ = os.Remove(filepath.Join(s.scanPath, bucket, id+".json"))
 }
 
 // --- coverage ---------------------------------------------------------------
@@ -346,42 +280,6 @@ type CoverageEntry struct {
 	History   []CoverageHistoryEntry `json:"history"`
 }
 
-func (s *Store) FindCoverage(surface, riskArea string) *CoverageEntry {
-	su, ru := strings.ToLower(strings.TrimSpace(surface)), strings.ToLower(strings.TrimSpace(riskArea))
-	for _, e := range s.ListCoverage() {
-		if strings.ToLower(strings.TrimSpace(e.Surface)) == su && strings.ToLower(strings.TrimSpace(e.RiskArea)) == ru {
-			return &e
-		}
-	}
-	return nil
-}
-
-func (s *Store) AddCoverage(e *CoverageEntry) (*CoverageEntry, error) {
-	e.CreatedAt, e.UpdatedAt = isoNow(), isoNow()
-	e.History = []CoverageHistoryEntry{}
-	if _, err := writeEntry(s, "coverage", "cov", e, func(v *CoverageEntry) *string { return &v.ID }); err != nil {
-		return nil, err
-	}
-	return e, nil
-}
-
-func (s *Store) PutCoverage(e *CoverageEntry) error {
-	if !validID(e.ID) {
-		return fmt.Errorf("invalid coverage id")
-	}
-	data, err := json.MarshalIndent(e, "", "  ")
-	if err != nil {
-		return err
-	}
-	return s.atomicWrite(filepath.Join(s.scanPath, "coverage", e.ID+".json"), data)
-}
-
-func (s *Store) ListCoverage() []CoverageEntry {
-	out := listJSON[CoverageEntry](filepath.Join(s.scanPath, "coverage"))
-	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt < out[j].CreatedAt })
-	return out
-}
-
 // --- artifacts --------------------------------------------------------------
 
 type Artifact struct {
@@ -394,36 +292,6 @@ type Artifact struct {
 	CreatedAt string `json:"createdAt"`
 }
 
-func (s *Store) AddArtifact(a *Artifact) (*Artifact, error) {
-	a.CreatedAt = isoNow()
-	if _, err := writeEntry(s, "artifacts", "art", a, func(v *Artifact) *string { return &v.ID }); err != nil {
-		return nil, err
-	}
-	return a, nil
-}
-
-func (s *Store) ListArtifacts(kind string) []Artifact {
-	out := listJSON[Artifact](filepath.Join(s.scanPath, "artifacts"))
-	filtered := out[:0]
-	for _, a := range out {
-		if kind == "" || a.Kind == kind {
-			filtered = append(filtered, a)
-		}
-	}
-	sort.Slice(filtered, func(i, j int) bool { return filtered[i].CreatedAt < filtered[j].CreatedAt })
-	return filtered
-}
-
-func (s *Store) FindArtifact(kind, value, scope string) *Artifact {
-	v, sc := strings.TrimSpace(value), strings.ToLower(strings.TrimSpace(scope))
-	for _, a := range s.ListArtifacts(kind) {
-		if strings.TrimSpace(a.Value) == v && strings.ToLower(strings.TrimSpace(a.Scope)) == sc {
-			return &a
-		}
-	}
-	return nil
-}
-
 // --- egress -----------------------------------------------------------------
 
 type EgressEndpoint struct {
@@ -432,30 +300,6 @@ type EgressEndpoint struct {
 	Purpose   string `json:"purpose"`
 	Agent     string `json:"agent"`
 	CreatedAt string `json:"createdAt"`
-}
-
-func (s *Store) AddEgress(e *EgressEndpoint) (*EgressEndpoint, error) {
-	e.CreatedAt = isoNow()
-	if _, err := writeEntry(s, "egress", "egr", e, func(v *EgressEndpoint) *string { return &v.ID }); err != nil {
-		return nil, err
-	}
-	return e, nil
-}
-
-func (s *Store) ListEgress() []EgressEndpoint {
-	out := listJSON[EgressEndpoint](filepath.Join(s.scanPath, "egress"))
-	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt < out[j].CreatedAt })
-	return out
-}
-
-func (s *Store) FindEgress(host string) *EgressEndpoint {
-	h := NormalizeHost(host)
-	for _, e := range s.ListEgress() {
-		if e.Host == h {
-			return &e
-		}
-	}
-	return nil
 }
 
 // --- attack path ------------------------------------------------------------
@@ -470,20 +314,6 @@ type AttackHop struct {
 	CreatedAt string `json:"createdAt"`
 }
 
-func (s *Store) AddAttackHop(h *AttackHop) (*AttackHop, error) {
-	h.CreatedAt = isoNow()
-	if _, err := writeEntry(s, "attack-path", "hop", h, func(v *AttackHop) *string { return &v.ID }); err != nil {
-		return nil, err
-	}
-	return h, nil
-}
-
-func (s *Store) ListAttackPath() []AttackHop {
-	out := listJSON[AttackHop](filepath.Join(s.scanPath, "attack-path"))
-	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt < out[j].CreatedAt })
-	return out
-}
-
 // --- plan -------------------------------------------------------------------
 
 type PlanTask struct {
@@ -493,21 +323,6 @@ type PlanTask struct {
 	Agent     string `json:"agent"`
 	CreatedAt string `json:"createdAt"`
 	UpdatedAt string `json:"updatedAt"`
-}
-
-func (s *Store) PutPlan(tasks []PlanTask) error {
-	data, err := json.MarshalIndent(tasks, "", "  ")
-	if err != nil {
-		return err
-	}
-	return s.atomicWrite(filepath.Join(s.scanPath, "plan.json"), data)
-}
-
-func (s *Store) GetPlan() []PlanTask {
-	if tasks, ok := readJSONFile[[]PlanTask](filepath.Join(s.scanPath, "plan.json")); ok {
-		return *tasks
-	}
-	return []PlanTask{}
 }
 
 // --- witness schemas + candidates + verdicts --------------------------------
@@ -547,83 +362,6 @@ type Candidate struct {
 	UpdatedAt    string         `json:"updatedAt"`
 }
 
-func (s *Store) NextCandidateID(cls string) string {
-	prefix := ""
-	for _, r := range strings.ToUpper(cls) {
-		if (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
-			prefix += string(r)
-		}
-	}
-	if len(prefix) > 4 {
-		prefix = prefix[:4]
-	}
-	if prefix == "" {
-		prefix = "MISC"
-	}
-	max := 0
-	re := regexp.MustCompile(`^` + regexp.QuoteMeta(prefix) + `-(\d+)\.json$`)
-	if entries, err := os.ReadDir(filepath.Join(s.scanPath, "candidates")); err == nil {
-		for _, e := range entries {
-			if m := re.FindStringSubmatch(e.Name()); m != nil {
-				if n, err := strconv.Atoi(m[1]); err == nil && n > max {
-					max = n
-				}
-			}
-		}
-	}
-	return fmt.Sprintf("%s-%02d", prefix, max+1)
-}
-
-func (s *Store) AddCandidate(c *Candidate) (*Candidate, error) {
-	c.ID = s.NextCandidateID(c.Class)
-	c.CreatedAt, c.UpdatedAt = isoNow(), isoNow()
-	if c.EvidenceRefs == nil {
-		c.EvidenceRefs = []string{}
-	}
-	data, err := json.MarshalIndent(c, "", "  ")
-	if err != nil {
-		return nil, err
-	}
-	if err := s.atomicWrite(filepath.Join(s.scanPath, "candidates", c.ID+".json"), data); err != nil {
-		return nil, err
-	}
-	return c, nil
-}
-
-func (s *Store) GetCandidate(id string) *Candidate {
-	if !validID(id) {
-		return nil
-	}
-	c, ok := readJSONFile[Candidate](filepath.Join(s.scanPath, "candidates", id+".json"))
-	if !ok {
-		return nil
-	}
-	return c
-}
-
-func (s *Store) PutCandidate(c *Candidate) error {
-	if !validID(c.ID) {
-		return fmt.Errorf("invalid candidate id")
-	}
-	data, err := json.MarshalIndent(c, "", "  ")
-	if err != nil {
-		return err
-	}
-	return s.atomicWrite(filepath.Join(s.scanPath, "candidates", c.ID+".json"), data)
-}
-
-func (s *Store) ListCandidates(status string) []Candidate {
-	out := listJSON[Candidate](filepath.Join(s.scanPath, "candidates"))
-	filtered := out[:0]
-	for _, c := range out {
-		if status == "" || c.Status == status {
-			filtered = append(filtered, c)
-		}
-	}
-	sort.Slice(filtered, func(i, j int) bool { return filtered[i].CreatedAt < filtered[j].CreatedAt })
-	return filtered
-}
-
 type Verdict struct {
 	ID              string `json:"id"`
 	CandidateID     string `json:"candidate_id"`
@@ -633,26 +371,6 @@ type Verdict struct {
 	WhatWeTried     string `json:"what_we_tried"`
 	Agent           string `json:"agent"`
 	CreatedAt       string `json:"createdAt"`
-}
-
-func (s *Store) AddVerdict(v *Verdict) (*Verdict, error) {
-	v.CreatedAt = isoNow()
-	if _, err := writeEntry(s, "verdicts", "verdict", v, func(x *Verdict) *string { return &x.ID }); err != nil {
-		return nil, err
-	}
-	return v, nil
-}
-
-func (s *Store) ListVerdicts(candidateID string) []Verdict {
-	out := listJSON[Verdict](filepath.Join(s.scanPath, "verdicts"))
-	filtered := out[:0]
-	for _, v := range out {
-		if candidateID == "" || v.CandidateID == candidateID {
-			filtered = append(filtered, v)
-		}
-	}
-	sort.Slice(filtered, func(i, j int) bool { return filtered[i].CreatedAt < filtered[j].CreatedAt })
-	return filtered
 }
 
 // --- signals ----------------------------------------------------------------
@@ -665,42 +383,6 @@ type Signal struct {
 	Acked           bool   `json:"acked"`
 	Agent           string `json:"agent"`
 	CreatedAt       string `json:"createdAt"`
-}
-
-func (s *Store) AddSignal(sig *Signal) (*Signal, error) {
-	sig.Acked = false
-	sig.CreatedAt = isoNow()
-	if _, err := writeEntry(s, "signals", "sig", sig, func(v *Signal) *string { return &v.ID }); err != nil {
-		return nil, err
-	}
-	return sig, nil
-}
-
-func (s *Store) ListSignals(acked *bool) []Signal {
-	out := listJSON[Signal](filepath.Join(s.scanPath, "signals"))
-	filtered := out[:0]
-	for _, sig := range out {
-		if acked == nil || sig.Acked == *acked {
-			filtered = append(filtered, sig)
-		}
-	}
-	sort.Slice(filtered, func(i, j int) bool { return filtered[i].CreatedAt < filtered[j].CreatedAt })
-	return filtered
-}
-
-func (s *Store) AckSignal(id string) {
-	if !validID(id) {
-		return
-	}
-	sig, ok := readJSONFile[Signal](filepath.Join(s.scanPath, "signals", id+".json"))
-	if !ok {
-		return
-	}
-	sig.Acked = true
-	data, err := json.MarshalIndent(sig, "", "  ")
-	if err == nil {
-		_ = s.atomicWrite(filepath.Join(s.scanPath, "signals", id+".json"), data)
-	}
 }
 
 // --- finding keys -----------------------------------------------------------
@@ -773,20 +455,6 @@ type Degradation struct {
 	CreatedAt string `json:"createdAt"`
 }
 
-func (s *Store) AddDegradation(d *Degradation) (*Degradation, error) {
-	d.CreatedAt = isoNow()
-	if _, err := writeEntry(s, "degradation", "deg", d, func(v *Degradation) *string { return &v.ID }); err != nil {
-		return nil, err
-	}
-	return d, nil
-}
-
-func (s *Store) ListDegradation() []Degradation {
-	out := listJSON[Degradation](filepath.Join(s.scanPath, "degradation"))
-	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt < out[j].CreatedAt })
-	return out
-}
-
 // --- threat model -----------------------------------------------------------
 
 type ThreatAmendment struct {
@@ -819,30 +487,10 @@ func ThreatSlug(target string) string {
 	return slug
 }
 
-func (s *Store) GetThreatModel(target string) *ThreatModel {
-	m, ok := readJSONFile[ThreatModel](filepath.Join(s.scanPath, "threat-models", ThreatSlug(target)+".json"))
-	if !ok {
-		return nil
-	}
-	return m
-}
-
-func (s *Store) ListThreatModels() []ThreatModel {
-	return listJSON[ThreatModel](filepath.Join(s.scanPath, "threat-models"))
-}
-
-func (s *Store) PutThreatModel(m *ThreatModel) error {
-	data, err := json.MarshalIndent(m, "", "  ")
-	if err != nil {
-		return err
-	}
-	return s.atomicWrite(filepath.Join(s.scanPath, "threat-models", ThreatSlug(m.Target)+".json"), data)
-}
-
 // --- reports ----------------------------------------------------------------
 
-// Report is a filed finding. It is a JSON map by design: the TS Report type
-// is an open record, and renderers/tools read fields dynamically.
+// Report is a filed finding: an open JSON record read dynamically by
+// renderers and tools (typed deepening lands with the report module).
 type Report = map[string]any
 
 func reportStr(r Report, key string) string {
@@ -852,13 +500,13 @@ func reportStr(r Report, key string) string {
 	return ""
 }
 
-func (s *Store) nextReportID(prefix string) (string, error) {
+func (s *Scan) nextReportID(prefix string) (string, error) {
 	if !validID(prefix) {
 		return "", fmt.Errorf("invalid report prefix")
 	}
 	max := 0
 	re := regexp.MustCompile(`^` + regexp.QuoteMeta(prefix) + `-(\d+)\.json$`)
-	if entries, err := os.ReadDir(filepath.Join(s.scanPath, "reports")); err == nil {
+	if entries, err := os.ReadDir(filepath.Join(s.dir, "reports")); err == nil {
 		for _, e := range entries {
 			if m := re.FindStringSubmatch(e.Name()); m != nil {
 				if n, err := strconv.Atoi(m[1]); err == nil && n > max {
@@ -870,7 +518,7 @@ func (s *Store) nextReportID(prefix string) (string, error) {
 	return fmt.Sprintf("%s-%04d", prefix, max+1), nil
 }
 
-func (s *Store) AddReport(prefix string, report Report) (Report, error) {
+func (s *Scan) AddReport(prefix string, report Report) (Report, error) {
 	id, err := s.nextReportID(prefix)
 	if err != nil {
 		return nil, err
@@ -882,7 +530,7 @@ func (s *Store) AddReport(prefix string, report Report) (Report, error) {
 	return report, nil
 }
 
-func (s *Store) writeReportFiles(report Report) error {
+func (s *Scan) writeReportFiles(report Report) error {
 	id := reportStr(report, "id")
 	if !validID(id) {
 		return fmt.Errorf("invalid report id")
@@ -891,28 +539,28 @@ func (s *Store) writeReportFiles(report Report) error {
 	if err != nil {
 		return err
 	}
-	if err := s.atomicWrite(filepath.Join(s.scanPath, "reports", id+".json"), data); err != nil {
+	if err := s.store.atomicWrite(filepath.Join(s.dir, "reports", id+".json"), data); err != nil {
 		return err
 	}
-	return s.atomicWrite(filepath.Join(s.scanPath, "reports", id+".md"),
+	return s.store.atomicWrite(filepath.Join(s.dir, "reports", id+".md"),
 		[]byte(RenderReportMarkdown(report)))
 }
 
-func (s *Store) GetReport(id string) Report {
+func (s *Scan) GetReport(id string) Report {
 	if !validID(id) {
 		return nil
 	}
-	r, ok := readJSONFile[Report](filepath.Join(s.scanPath, "reports", id+".json"))
+	r, ok := readJSONFile[Report](filepath.Join(s.dir, "reports", id+".json"))
 	if !ok {
 		return nil
 	}
 	return *r
 }
 
-func (s *Store) PutReport(report Report) error { return s.writeReportFiles(report) }
+func (s *Scan) PutReport(report Report) error { return s.writeReportFiles(report) }
 
-func (s *Store) ListReports() []Report {
-	out := listJSON[Report](filepath.Join(s.scanPath, "reports"))
+func (s *Scan) ListReports() []Report {
+	out := listJSON[Report](filepath.Join(s.dir, "reports"))
 	sort.Slice(out, func(i, j int) bool {
 		return reportStr(out[i], "createdAt") < reportStr(out[j], "createdAt")
 	})
@@ -920,18 +568,18 @@ func (s *Store) ListReports() []Report {
 }
 
 // WriteFinalReport writes final-report.json/.md/.sarif for a finish_scan payload.
-func (s *Store) WriteFinalReport(payload map[string]any) error {
+func (s *Scan) WriteFinalReport(payload map[string]any) error {
 	data, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err := s.atomicWrite(filepath.Join(s.scanPath, "final-report.json"), data); err != nil {
+	if err := s.store.atomicWrite(filepath.Join(s.dir, "final-report.json"), data); err != nil {
 		return err
 	}
-	if err := s.atomicWrite(filepath.Join(s.scanPath, "final-report.md"),
+	if err := s.store.atomicWrite(filepath.Join(s.dir, "final-report.md"),
 		[]byte(RenderFinalReportMarkdown(payload))); err != nil {
 		return err
 	}
-	return s.atomicWrite(filepath.Join(s.scanPath, "final-report.sarif"),
+	return s.store.atomicWrite(filepath.Join(s.dir, "final-report.sarif"),
 		[]byte(RenderSarif(payload)))
 }

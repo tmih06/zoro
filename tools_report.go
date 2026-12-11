@@ -5,8 +5,6 @@ package zoro
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -239,84 +237,6 @@ func findingClassOf(report Report) string {
 	return "dynamic"
 }
 
-func findDuplicate(st *Store, title, target string) Report {
-	t := normalizeTitle(title)
-	tgt := strings.ToLower(strings.TrimSpace(target))
-	for _, r := range st.ListReports() {
-		if normalizeTitle(reportStr(r, "title")) == t &&
-			strings.ToLower(strings.TrimSpace(reportStr(r, "target"))) == tgt {
-			return r
-		}
-	}
-	return nil
-}
-
-func findFuzzyDuplicate(st *Store, title, target string, endpoint, method, cwe *string) Report {
-	ep := target
-	if endpoint != nil {
-		ep = *endpoint
-	}
-	mth := ""
-	if method != nil {
-		mth = *method
-	}
-	c := ""
-	if cwe != nil {
-		c = *cwe
-	}
-	key := FindingKey(mth, ep, "", c)
-	t := normalizeTitle(title)
-	for _, r := range st.ListReports() {
-		rep := r
-		ep2 := reportStr(rep, "endpoint")
-		if ep2 == "" {
-			ep2 = reportStr(rep, "target")
-		}
-		rKey := FindingKey(reportStr(rep, "method"), ep2, "", reportStr(rep, "cwe"))
-		if key == rKey {
-			return rep
-		}
-		if JaccardSimilarity(t, normalizeTitle(reportStr(rep, "title"))) > 0.7 {
-			return rep
-		}
-	}
-	return nil
-}
-
-// checkEvidenceGrounding requires a verbatim 20-char excerpt of the evidence
-// in a recent raw tool output (dir/raw-output, fed by the tool_result hook).
-func checkEvidenceGrounding(st *Store, evidence string) bool {
-	rawDir := filepath.Join(st.scanPath, "raw-output")
-	entries, err := os.ReadDir(rawDir)
-	if err != nil {
-		return true // no outputs yet — can't verify
-	}
-	var files []string
-	for _, e := range entries {
-		if !e.IsDir() {
-			files = append(files, e.Name())
-		}
-	}
-	sort.Strings(files)
-	if len(files) > 20 {
-		files = files[len(files)-20:]
-	}
-	const excerptLen = 20
-	for _, name := range files {
-		data, err := os.ReadFile(filepath.Join(rawDir, name))
-		if err != nil {
-			continue
-		}
-		content := string(data)
-		for i := 0; i+excerptLen <= len(evidence); i++ {
-			if strings.Contains(content, evidence[i:i+excerptLen]) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 var verificationMethods = []string{
 	"exploited", "time_based", "data_extracted", "callback_received",
 	"error_based", "state_changed", "reflected", "manual_verified",
@@ -472,10 +392,9 @@ If you get a duplicate_of response, do NOT retry — move on to other testing.`,
 			}
 			title := pStr(p, "title")
 			target := pStr(p, "target")
-			dup := findDuplicate(st, title, target)
-			if dup == nil {
-				dup = findFuzzyDuplicate(st, title, target, pStrOrNull(p, "endpoint"), pStrOrNull(p, "method"), cwe)
-			}
+			dup := st.DuplicateReport(title, target, &DuplicateKey{
+				Endpoint: pStrOrNull(p, "endpoint"), Method: pStrOrNull(p, "method"), CWE: cwe,
+			})
 			if dup != nil {
 				return jstr(map[string]any{
 					"success":      false,
@@ -483,7 +402,7 @@ If you get a duplicate_of response, do NOT retry — move on to other testing.`,
 					"duplicate_of": reportStr(dup, "id"), "duplicate_title": reportStr(dup, "title"),
 				}), nil
 			}
-			if !checkEvidenceGrounding(st, pStr(p, "evidence")) {
+			if !st.EvidenceGrounded(pStr(p, "evidence")) {
 				return jstr(map[string]any{"success": false, "error": "evidence must contain a verbatim excerpt from a real tool output — quote the actual response, not a paraphrase"}), nil
 			}
 			report := Report{
@@ -590,7 +509,7 @@ Requires the advisory's published CVSS (advisory_cvss) plus a contextual CVSS br
 				return jstr(map[string]any{"success": false, "error": "Validation failed", "errors": []string{cvssErr}}), nil
 			}
 			title := pStr(p, "title")
-			if dup := findDuplicate(st, title, pStr(p, "target")); dup != nil {
+			if dup := st.DuplicateReport(title, pStr(p, "target"), nil); dup != nil {
 				return jstr(map[string]any{
 					"success":      false,
 					"error":        fmt.Sprintf("Potential duplicate (id=%s) — do not re-report the same dependency finding", reportStr(dup, "id")),

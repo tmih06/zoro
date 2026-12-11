@@ -6,6 +6,7 @@ package zoro
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -89,13 +90,13 @@ func noScan() string {
 	return jstr(map[string]any{"success": false, "error": "No active scan. Activate pentest mode first."})
 }
 
-func scanStore(ctx sdk.Context) (*Store, bool) {
+func scanStore(ctx sdk.Context) (*Scan, bool) {
 	sc := ResolveScope(ctx)
-	st := sc.Store.ForScan()
-	if st.scanPath == "" {
-		return st, false
+	bound, err := sc.Store.BoundScan()
+	if err != nil {
+		return nil, false
 	}
-	return st, true
+	return bound, true
 }
 
 // --- schema builders --------------------------------------------------------
@@ -244,10 +245,6 @@ For permanent skill assignment, name the skills in a specialist's task instructi
 
 // --- notes ------------------------------------------------------------------
 
-var noteCategories = map[string]bool{
-	"general": true, "findings": true, "methodology": true, "questions": true, "assets": true, "finding": true,
-}
-
 func noteJSON(n *Note, caller string) map[string]any {
 	m := map[string]any{
 		"id": n.ID, "title": n.Title, "content": n.Content, "category": n.Category,
@@ -276,13 +273,9 @@ For actionable tasks, use todo instead — notes are for capturing information, 
 			if !ok {
 				return noScan(), nil
 			}
-			cat := pStr(params, "category")
-			if cat == "" || !noteCategories[cat] {
-				cat = "general"
-			}
-			n, err := st.AddNote(&Note{
+			n, err := st.CreateNote(&Note{
 				Title: pStr(params, "title"), Content: pStr(params, "content"),
-				Category: cat, Tags: pStrList(params, "tags"), Agent: CallerAgent(ctx),
+				Category: pStr(params, "category"), Tags: pStrList(params, "tags"), Agent: CallerAgent(ctx),
 			})
 			if err != nil {
 				return errJSON(err.Error()), nil
@@ -348,21 +341,11 @@ For actionable tasks, use todo instead — notes are for capturing information, 
 			if !ok {
 				return noScan(), nil
 			}
-			n := st.GetNote(pStr(params, "note_id"))
-			if n == nil {
-				return errJSON(fmt.Sprintf("Note '%s' not found", pStr(params, "note_id"))), nil
-			}
-			if v := pStrOrNull(params, "title"); v != nil {
-				n.Title = *v
-			}
-			if v := pStrOrNull(params, "content"); v != nil {
-				n.Content = *v
-			}
-			if tags := pStrList(params, "tags"); tags != nil {
-				n.Tags = tags
-			}
-			n.UpdatedAt = isoNow()
-			if err := st.PutNote(n); err != nil {
+			n, err := st.UpdateNote(pStr(params, "note_id"), NotePatch{
+				Title: pStrOrNull(params, "title"), Content: pStrOrNull(params, "content"),
+				Tags: pStrList(params, "tags"),
+			})
+			if err != nil {
 				return errJSON(err.Error()), nil
 			}
 			return jstr(map[string]any{"success": true, "note_id": n.ID}), nil
@@ -375,23 +358,12 @@ For actionable tasks, use todo instead — notes are for capturing information, 
 			if !ok {
 				return noScan(), nil
 			}
-			st.DeleteFile("notes", pStr(params, "note_id"))
+			st.DeleteNote(pStr(params, "note_id"))
 			return jstr(map[string]any{"success": true, "note_id": pStr(params, "note_id")}), nil
 		})
 }
 
 // --- coverage ---------------------------------------------------------------
-
-var coverageOutcomesList = []string{"reported", "no_issue_found", "ruled_out", "not_applicable", "needs_follow_up"}
-
-var coverageOutcomes = map[string]bool{
-	"reported": true, "no_issue_found": true, "ruled_out": true,
-	"not_applicable": true, "needs_follow_up": true,
-}
-
-var evidenceRequiredOutcomes = map[string]bool{
-	"ruled_out": true, "not_applicable": true, "needs_follow_up": true,
-}
 
 func coverageJSON(c *CoverageEntry) map[string]any {
 	return map[string]any{
@@ -418,28 +390,20 @@ Coverage is not append-only bookkeeping: if this surface and risk already have a
 			if !ok {
 				return noScan(), nil
 			}
-			surface := strings.TrimSpace(pStr(params, "surface"))
-			risk := strings.TrimSpace(pStr(params, "risk_area"))
-			outcome := strings.TrimSpace(pStr(params, "outcome"))
-			evidence := strings.TrimSpace(pStr(params, "evidence"))
-			if surface == "" || risk == "" || outcome == "" {
-				return errJSON("surface, risk_area and outcome are required"), nil
-			}
-			if !coverageOutcomes[outcome] {
-				return errJSON(fmt.Sprintf("outcome must be one of %s", strings.Join(coverageOutcomesList, ", "))), nil
-			}
-			if evidenceRequiredOutcomes[outcome] && evidence == "" {
-				return errJSON(fmt.Sprintf("evidence is required for outcome=%s", outcome)), nil
-			}
-			if existing := st.FindCoverage(surface, risk); existing != nil {
-				return jstr(map[string]any{
-					"success":     false,
-					"error":       "An entry for this surface+risk already exists. Call update_coverage on the existing id instead.",
-					"coverage_id": existing.ID, "existing_outcome": existing.Outcome,
-				}), nil
-			}
-			c, err := st.AddCoverage(&CoverageEntry{Surface: surface, RiskArea: risk, Outcome: outcome, Evidence: evidence, Agent: CallerAgent(ctx)})
+			c, err := st.RecordCoverage(CoverageInput{
+				Surface: pStr(params, "surface"), RiskArea: pStr(params, "risk_area"),
+				Outcome: pStr(params, "outcome"), Evidence: pStr(params, "evidence"),
+				Agent: CallerAgent(ctx),
+			})
 			if err != nil {
+				var conflict *CoverageConflictError
+				if errors.As(err, &conflict) {
+					return jstr(map[string]any{
+						"success":     false,
+						"error":       conflict.Error(),
+						"coverage_id": conflict.Existing.ID, "existing_outcome": conflict.Existing.Outcome,
+					}), nil
+				}
 				return errJSON(err.Error()), nil
 			}
 			return jstr(map[string]any{"success": true, "coverage_id": c.ID}), nil
@@ -458,39 +422,11 @@ The ledger is shared and mutable: when you resolve a surface another agent left 
 			if !ok {
 				return noScan(), nil
 			}
-			id := pStr(params, "coverage_id")
-			outcome := strings.TrimSpace(pStr(params, "outcome"))
-			evidence := strings.TrimSpace(pStr(params, "evidence"))
-			if !coverageOutcomes[outcome] {
-				return errJSON(fmt.Sprintf("outcome must be one of %s", strings.Join(coverageOutcomesList, ", "))), nil
-			}
-			if evidenceRequiredOutcomes[outcome] && evidence == "" {
-				return errJSON(fmt.Sprintf("evidence is required for outcome=%s", outcome)), nil
-			}
-			var target *CoverageEntry
-			for _, c := range st.ListCoverage() {
-				if c.ID == id {
-					cc := c
-					target = &cc
-					break
-				}
-			}
-			if target == nil {
-				return errJSON(fmt.Sprintf("Coverage entry %s not found", id)), nil
-			}
-			target.History = append(target.History, CoverageHistoryEntry{
-				Outcome: target.Outcome, Evidence: target.Evidence, At: target.UpdatedAt, Agent: target.Agent,
-			})
-			target.Outcome = outcome
-			if evidence != "" {
-				target.Evidence = evidence
-			}
-			target.Agent = CallerAgent(ctx)
-			target.UpdatedAt = isoNow()
-			if err := st.PutCoverage(target); err != nil {
+			updated, err := st.UpdateCoverage(pStr(params, "coverage_id"), pStr(params, "outcome"), pStr(params, "evidence"), CallerAgent(ctx))
+			if err != nil {
 				return errJSON(err.Error()), nil
 			}
-			return jstr(map[string]any{"success": true, "coverage_id": id, "outcome": outcome}), nil
+			return jstr(map[string]any{"success": true, "coverage_id": updated.ID, "outcome": updated.Outcome}), nil
 		})
 
 	reg("list_coverage", "List Coverage", `List coverage entries recorded so far in this scan.
@@ -569,14 +505,7 @@ func regThreatModel(reg regFunc) {
 				return noScan(), nil
 			}
 			target := strings.TrimSpace(pStr(params, "target"))
-			m := &ThreatModel{
-				Target: target, Model: pStr(params, "model"), Agent: CallerAgent(ctx),
-				UpdatedAt: isoNow(), Amendments: []ThreatAmendment{},
-			}
-			if existing := st.GetThreatModel(target); existing != nil {
-				m.Amendments = existing.Amendments
-			}
-			if err := st.PutThreatModel(m); err != nil {
+			if err := st.SaveThreatModel(target, pStr(params, "model"), CallerAgent(ctx)); err != nil {
 				return errJSON(err.Error()), nil
 			}
 			return jstr(map[string]any{"success": true, "target": target}), nil
@@ -595,19 +524,10 @@ Use when your testing disproves the shared model — a boundary it calls trusted
 				return noScan(), nil
 			}
 			target := strings.TrimSpace(pStr(params, "target"))
-			addendum := strings.TrimSpace(pStr(params, "addendum"))
-			if target == "" || addendum == "" {
-				return errJSON("target and addendum are required"), nil
-			}
-			m := st.GetThreatModel(target)
-			if m == nil {
-				m = &ThreatModel{Target: target, Model: "", Agent: CallerAgent(ctx), Amendments: []ThreatAmendment{}}
-			}
-			m.Amendments = append(m.Amendments, ThreatAmendment{Agent: CallerAgent(ctx), At: isoNow(), Text: addendum})
-			m.UpdatedAt = isoNow()
-			if err := st.PutThreatModel(m); err != nil {
+			count, err := st.AmendThreatModel(target, pStr(params, "addendum"), CallerAgent(ctx))
+			if err != nil {
 				return errJSON(err.Error()), nil
 			}
-			return jstr(map[string]any{"success": true, "target": target, "amendment_count": len(m.Amendments)}), nil
+			return jstr(map[string]any{"success": true, "target": target, "amendment_count": count}), nil
 		})
 }

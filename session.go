@@ -68,7 +68,7 @@ func ResolveScope(ctx sdk.Context) SessionScope {
 			}
 			ownKey := sessionKeyFor(transcript)
 			if hasSessionDir(root, ownKey) {
-				return SessionScope{ProjectRoot: root, Key: ownKey, Store: &Store{ProjectRoot: root, Key: ownKey}}
+				return SessionScope{ProjectRoot: root, Key: ownKey, Store: NewStore(root, ownKey)}
 			}
 			// A nested specialist's transitive parent owns the scan.
 			ancestor := filepath.Dir(transcript)
@@ -79,7 +79,7 @@ func ResolveScope(ctx sdk.Context) SessionScope {
 				}
 				key := sessionKeyFor(parent)
 				if hasActiveSession(root, key) {
-					sc := SessionScope{ProjectRoot: root, Key: key, Child: true, Store: &Store{ProjectRoot: root, Key: key}}
+					sc := SessionScope{ProjectRoot: root, Key: key, Child: true, Store: NewStore(root, key)}
 					attachedChildren[childID] = sc
 					return sc
 				}
@@ -89,14 +89,14 @@ func ResolveScope(ctx sdk.Context) SessionScope {
 				}
 				ancestor = next
 			}
-			return SessionScope{ProjectRoot: root, Key: ownKey, Store: &Store{ProjectRoot: root, Key: ownKey}}
+			return SessionScope{ProjectRoot: root, Key: ownKey, Store: NewStore(root, ownKey)}
 		}
 	}
 	if id, err := ctx.GetSessionID(); err == nil && id != "" {
 		key := sessionKeyFor(id)
-		return SessionScope{ProjectRoot: root, Key: key, Store: &Store{ProjectRoot: root, Key: key}}
+		return SessionScope{ProjectRoot: root, Key: key, Store: NewStore(root, key)}
 	}
-	return SessionScope{ProjectRoot: root, Store: &Store{ProjectRoot: root}}
+	return SessionScope{ProjectRoot: root, Store: NewStore(root, "")}
 }
 
 // CallerAgent derives a stable agent identity from the calling session's
