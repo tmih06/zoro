@@ -3,6 +3,11 @@ name: release
 on:
   push:
     tags: ["v*"]
+  # Dispatched explicitly by sync-ompig.yml on the auto-created tag
+  # (GITHUB_TOKEN pushes don't trigger push-based runs). Run it with a
+  # v* tag ref checked out; dispatching from a branch fails the
+  # tag==Version check below by design.
+  workflow_dispatch:
 
 permissions:
   contents: write

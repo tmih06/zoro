@@ -150,6 +150,30 @@ make run        # ./run.sh
 
 `OMPIG_SLIM_BIN=/path/to/ompig-slim make smoke` — point it at the pinned v0.3.0 binary you built from `tmih06/ompig-slim` (see the Dockerfile `ompig-build` stage for the exact recipe, including `scripts/bootstrap-vendor.sh`).
 
+## Releases & ompig-slim sync automation
+
+Zoro tracks ompig-slim releases automatically via [`.github/workflows/sync-ompig.yml`](.github/workflows/sync-ompig.yml). It polls the latest **stable** ompig-slim release every 6 hours (prereleases like `v0.3.1-beta.*` are ignored); manual runs and an optional `repository_dispatch` trigger from ompig-slim's own automation are also supported.
+
+Every new stable ompig-slim version — major, minor, **or patch** — cuts a matching zoro release, using a mirror+suffix scheme:
+
+| ompig-slim | zoro release |
+| --- | --- |
+| `v0.3.1` | `v0.3.1-zoro.1` |
+| `v0.4.0` | `v0.4.0-zoro.1` |
+| `v0.4.0` (zoro-only rebuild) | `v0.4.0-zoro.2` |
+
+On a new version the workflow rewrites every pin (Dockerfile `OMPIG_SLIM_REF`, CI env, docs) and the plugin `Version` via `scripts/bump-ompig.sh`, verifies the result against the new ompig-slim (unit tests, validate, smoke E2E, amd64 image build + in-image checks — nothing is published if any of these fail), then commits, tags, publishes the multi-arch image to GHCR (`:latest` + `:<version>`), and creates the GitHub release.
+
+```sh
+# manual sync check / forced sync
+gh workflow run sync-ompig.yml --ref master -f dry_run=true          # detect + verify only
+gh workflow run sync-ompig.yml --ref master -f ompig_ref=v0.4.0      # sync to a specific ref
+scripts/bump-ompig.sh --current                                      # prints the pinned ref
+scripts/bump-ompig.sh v0.4.0 0.4.0-zoro.1                            # local pin+version bump
+```
+
+Note: the first sync run cuts `v0.3.0-zoro.1` — a matching release for the currently pinned ompig-slim `v0.3.0`, since no zoro release tracks it yet (the older `v0.1.0` tag predates the scheme).
+
 ## Design notes
 
 Complete port: all 47 tools, 6 agents, 80 skills, prompt template, state store, CVSS/CWE/TOTP, report+SARIF renderers, and the guardrails, with these deliberate deltas:
