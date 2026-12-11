@@ -24,7 +24,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-CURRENT_FILES=(Dockerfile .github/workflows/ci.yml README.md Makefile run.sh)
+# Files where every literal occurrence of the old ref is a pin reference.
+PIN_FILES=(Dockerfile .github/workflows/ci.yml Makefile run.sh)
 
 die() { printf 'bump-ompig: %s\n' "$*" >&2; exit 1; }
 
@@ -46,7 +47,7 @@ next_zoro_version() {
     [[ -n "$tag" ]] || continue
     n="${tag##*-zoro.}"
     [[ "$n" =~ ^[0-9]+$ ]] || continue
-    (( n > max )) && max="$n"
+    (( 10#$n > max )) && max=$((10#$n))
   done <<< "$(git tag -l "v${base}-zoro.*" 2>/dev/null | grep -E "^v${esc}-zoro\\.[0-9]+$" || true)"
   # No prior rebuild for this ompig ref -> start at 1 even if an exact
   # v<base> tag exists (legacy exact-mirror tags don't consume a slot).
@@ -80,18 +81,28 @@ case "${1:-}" in
     esac
 
     old_ref="$(current_pin)"
-    for f in "${CURRENT_FILES[@]}"; do
+    for f in "${PIN_FILES[@]}"; do
       [[ -f "$f" ]] || die "expected file missing: $f"
       if grep -qF "$old_ref" "$f"; then
         # Every literal occurrence of the old ref in these files is a pin
-        # reference (build-arg default/comment, CI env, docs) — the build
-        # itself reads the ARG/env, never the literal.
+        # reference (build-arg default/comment, CI env, messages) — the
+        # build itself reads the ARG/env, never the literal.
         sed -i "s/${old_ref//./\\.}/${new_ref//./\\.}/g" "$f"
         printf '%s: %s -> %s\n' "$f" "$old_ref" "$new_ref"
       fi
     done
+    # README gets targeted replacements only (pin contexts), so illustrative
+    # version examples and historical notes are never rewritten.
+    old_esc="${old_ref//./\\.}"
+    sed -i \
+      -e "s/pinned ${old_esc}/pinned ${new_ref}/g" \
+      -e "s/ompig-slim@${old_esc}/ompig-slim@${new_ref}/g" \
+      -e "s/default \*\*\`${old_esc}\`/default **\`${new_ref}\`/g" \
+      README.md
+    printf 'README.md: pin contexts %s -> %s\n' "$old_ref" "$new_ref"
     grep -qF "$new_ref" Dockerfile || die "Dockerfile pin not updated (ARG line?)"
-    # The ARG default is authoritative; assert it landed.
+    grep -qF "$new_ref" .github/workflows/ci.yml || die "ci.yml OMPIG_REF not updated"
+    # The Dockerfile ARG default is authoritative; assert it landed.
     [[ "$(current_pin)" == "$new_ref" ]] || die "Dockerfile ARG OMPIG_SLIM_REF != $new_ref after bump"
 
     report_go="internal/report/report.go"

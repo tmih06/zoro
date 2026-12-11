@@ -7,23 +7,35 @@ name: sync-ompig-slim
 #   ompig-slim vX.Y.Z  ->  zoro vX.Y.Z-zoro.1   (first build on that ref)
 #                          zoro vX.Y.Z-zoro.2   (zoro-only rebuild, same ref)
 # Prereleases (e.g. v0.3.1-beta.634) are ignored: only the `latest` stable
-# release counts.
+# release counts. Note "latest" is evaluated per poll: if two stable
+# releases land within one poll window, only the newest cuts a zoro release.
 #
 # How it works:
 #   1. Poll the latest stable ompig-slim release (schedule below). Also
-#      runnable manually (workflow_dispatch, optional ref + dry-run) or
-#      instantly via repository_dispatch from ompig-slim's own automation.
+#      runnable manually (workflow_dispatch) or via repository_dispatch
+#      from ompig-slim's own automation. Manual refs are a deliberate force
+#      (always cut a new build); payload/scheduled refs only move forward
+#      (or bootstrap the current pin when no matching zoro release exists).
 #   2. If the target differs from the pinned OMPIG_SLIM_REF (or no matching
 #      zoro release exists yet), rewrite every pin + the plugin Version via
 #      scripts/bump-ompig.sh.
 #   3. Verify against the *new* ompig-slim before anything is published:
 #      build it, stage its SDK, run tests/vet/validate/smoke, and build the
-#      amd64 image + in-image version/plugin checks. Failure here publishes
-#      nothing and leaves master untouched.
+#      amd64 image + in-image checks. Failure here publishes nothing and
+#      leaves master untouched.
 #   4. Commit the bump to master and tag v<zoro-version>. Pushes made with
-#      GITHUB_TOKEN do not trigger other workflows, so publish-image and
-#      release are dispatched explicitly on the new tag (workflow_dispatch
-#      runs are exempt from that suppression) and watched to completion.
+#      GITHUB_TOKEN do not trigger other workflows, so the full CI workflow
+#      is dispatched on the bump commit and watched; only then are
+#      publish-image and release dispatched on the tag (workflow_dispatch
+#      runs are exempt from token suppression) and watched to completion.
+#   5. Recovery: if a previous run died after tagging (publish/release
+#      missing), the next scheduled run detects the gap for the currently
+#      pinned ompig-slim and re-dispatches only the missing pieces.
+#
+# After a failure past the commit step, start a *fresh* run rather than
+# "Re-run failed jobs": a re-run reuses the original pre-bump SHA. (The
+# commit step does detect a remote master that already contains the bump
+# and tags that tip instead of force-pushing, but a fresh run is cleaner.)
 #
 # Optional instant trigger from ompig-slim (needs a PAT in that repo):
 #   curl -X POST -H "Accept: application/vnd.github+json" \
@@ -42,7 +54,7 @@ on:
         required: false
         type: string
       dry_run:
-        description: "Detect + verify against the target without committing, tagging, or publishing"
+        description: "Detect + verify against the target (incl. image build) without committing, tagging, or publishing"
         required: false
         type: boolean
         default: false
@@ -51,7 +63,6 @@ on:
 
 permissions:
   contents: write
-  packages: write
   actions: write
 
 concurrency:
@@ -81,46 +92,142 @@ jobs:
           MANUAL_REF: ${{ inputs.ompig_ref }}
           PAYLOAD_REF: ${{ github.event.client_payload.version }}
           DRY_RUN_INPUT: ${{ inputs.dry_run }}
+          REF_NAME: ${{ github.ref_name }}
+          IMAGE_REPO: ghcr.io/${{ github.repository_owner }}/zoro
         run: |
           set -euo pipefail
           current="$(scripts/bump-ompig.sh --current)"
-          explicit=""
-          if [ -n "${MANUAL_REF:-}" ]; then
-            target="$MANUAL_REF"; explicit=1
-          elif [ -n "${PAYLOAD_REF:-}" ]; then
-            target="$PAYLOAD_REF"; explicit=1
-          else
-            target="$(gh api "repos/${UPSTREAM_REPO}/releases/latest" --jq .tag_name)"
+          dry="${DRY_RUN_INPUT:-false}"
+          if [ "$dry" != "true" ] && [ "${REF_NAME:-master}" != "master" ]; then
+            echo "::error::sync-ompig-slim releases only run from master (ref: ${REF_NAME:-unknown}); re-run from master"
+            exit 1
           fi
-          [[ "$target" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] \
-            || { echo "::error::bad target ref '$target' (want vX.Y.Z[-suffix])"; exit 1; }
-          base="${target#v}"
-          zoro_version="$(scripts/bump-ompig.sh --next-zoro-version "$target")"
-          existing_tags="$(git tag -l "v${base}-zoro.*")"
 
-          has_update=false; reason=""
-          if [ -n "$explicit" ]; then
-            has_update=true; reason="explicit ref requested"
-          elif [ "$target" != "$current" ]; then
-            if [ "$(printf '%s\n%s\n' "$current" "$target" | sort -V | tail -1)" = "$target" ]; then
-              has_update=true; reason="new ompig-slim release"
-            else
-              reason="target $target is older than pinned $current; ignoring (explicit ref to force)"
+          # Proper semver "is $1 > $2" (a release outranks its prereleases).
+          semver_gt() {
+            python3 - "$1" "$2" <<'PY'
+          import sys
+          def parse(v):
+              v = v.lstrip("v")
+              core, _, pre = v.partition("-")
+              parts = [int(x) for x in core.split(".")]
+              ids = pre.split(".") if pre else None
+              return parts, ids
+          def cmp(a, b):
+              pa, ia = parse(a); pb, ib = parse(b)
+              if pa != pb: return 1 if pa > pb else -1
+              if ia is None and ib is None: return 0
+              if ia is None: return 1
+              if ib is None: return -1
+              for x, y in zip(ia, ib):
+                  if x == y: continue
+                  xn, yn = x.isdigit(), y.isdigit()
+                  if xn and yn: return 1 if int(x) > int(y) else -1
+                  if xn: return -1
+                  if yn: return 1
+                  return 1 if x > y else -1
+              return (len(ia) > len(ib)) - (len(ia) < len(ib))
+          sys.exit(0 if cmp(sys.argv[1], sys.argv[2]) > 0 else 1)
+          PY
+          }
+
+          validate_ref() {
+            [[ "$1" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] \
+              || { echo "::error::bad target ref '$1' (want vX.Y.Z[-suffix])"; exit 1; }
+          }
+
+          highest_zoro_tag() { # $1 = ompig base version (no leading v)
+            git tag -l "v$1-zoro.*" | sort -V | tail -n 1
+          }
+
+          mode="none"; has_update=false; reason=""
+          needs_publish=false; needs_release=false
+          target=""; zoro_version=""
+
+          # Already tagged for $1 (the pinned ref): publish/release may be
+          # missing if an earlier run died mid-release. Reconcile by
+          # re-dispatching only what is missing.
+          resolve_reconcile() {
+            local eff="$1" base="${1#v}" tag existing
+            tag="$(highest_zoro_tag "$base")"
+            existing="${tag#v}"
+            target="$eff"; zoro_version="$existing"
+            # NB: no `grep -q` — under pipefail an early grep exit can SIGPIPE
+            # git show and flip the pipeline status nondeterministically.
+            if ! git show "${tag}:Dockerfile" 2>/dev/null | grep -E "^ARG OMPIG_SLIM_REF=${eff//./\\.}$" >/dev/null \
+               || ! git show "${tag}:internal/report/report.go" 2>/dev/null | grep -E "^const Version = \"${existing//./\\.}\"" >/dev/null; then
+              reason="tag $tag exists but its content does not match ompig $eff — manual intervention needed"
+              return
             fi
-          elif [ -z "$existing_tags" ]; then
-            has_update=true; reason="no matching zoro release for ompig-slim $target yet"
+            local image_ok=false release_ok=false
+            if docker buildx imagetools inspect "${IMAGE_REPO}:${existing}" >/dev/null 2>&1; then image_ok=true; fi
+            if gh release view "v${existing}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then release_ok=true; fi
+            if [ "$image_ok" = true ] && [ "$release_ok" = true ]; then
+              reason="already synced ($eff is pinned; image + GitHub release exist for v$existing)"
+            else
+              mode="reconcile"; has_update=true
+              [ "$image_ok" = true ] || needs_publish=true
+              [ "$release_ok" = true ] || needs_release=true
+              local missing=""
+              [ "$needs_publish" = true ] && missing="${missing} image"
+              [ "$needs_release" = true ] && missing="${missing} GitHub release"
+              reason="reconciling v$existing (ompig $eff): missing${missing}"
+            fi
+          }
+
+          resolve_sync() { # $1 = target ref, $2 = reason
+            target="$1"; mode="sync"; has_update=true
+            needs_publish=true; needs_release=true; reason="$2"
+          }
+
+          if [ -n "${MANUAL_REF:-}" ]; then
+            # Deliberate manual force: always cut a new build for this ref.
+            validate_ref "$MANUAL_REF"
+            resolve_sync "$MANUAL_REF" "explicit ref requested (manual)"
           else
-            reason="already synced"
+            if [ -n "${PAYLOAD_REF:-}" ]; then
+              target="$PAYLOAD_REF"
+            else
+              target="$(gh api "repos/${UPSTREAM_REPO}/releases/latest" --jq .tag_name 2>/dev/null \
+                || env -u GH_TOKEN gh api "repos/${UPSTREAM_REPO}/releases/latest" --jq .tag_name)"
+            fi
+            validate_ref "$target"
+            if semver_gt "$target" "$current"; then
+              resolve_sync "$target" "new ompig-slim release"
+            elif [ "$target" = "$current" ]; then
+              if [ -z "$(highest_zoro_tag "${current#v}")" ]; then
+                resolve_sync "$current" "no matching zoro release for ompig-slim $current yet"
+              else
+                resolve_reconcile "$current"
+              fi
+            else
+              # Latest stable is behind our pin (pin is ahead, or a backport
+              # became "latest"): never downgrade. Bootstrap/reconcile the
+              # pinned version instead.
+              if [ -z "$(highest_zoro_tag "${current#v}")" ]; then
+                resolve_sync "$current" "bootstrap: no zoro release for pinned $current yet (latest stable is $target)"
+              else
+                resolve_reconcile "$current"
+              fi
+            fi
           fi
+
+          if [ "$mode" = "sync" ]; then
+            zoro_version="$(scripts/bump-ompig.sh --next-zoro-version "$target")"
+          fi
+          base="${target#v}"
 
           {
             echo "current=$current"
             echo "target=$target"
             echo "base=$base"
             echo "zoro_version=$zoro_version"
+            echo "mode=$mode"
             echo "has_update=$has_update"
+            echo "needs_publish=$needs_publish"
+            echo "needs_release=$needs_release"
             echo "reason=$reason"
-            echo "dry_run=${DRY_RUN_INPUT:-false}"
+            echo "dry_run=$dry"
           } >> "$GITHUB_OUTPUT"
 
           {
@@ -129,47 +236,53 @@ jobs:
             echo "| | |"
             echo "|---|---|"
             echo "| Pinned ompig-slim | \`$current\` |"
-            echo "| Latest/target ompig-slim | \`$target\` |"
-            echo "| Planned zoro version | \`v$zoro_version\` |"
-            echo "| Action | $([ "$has_update" = true ] && echo "sync + release" || echo "none") |"
+            echo "| Target ompig-slim | \`$target\` |"
+            echo "| Zoro version | \`v$zoro_version\` |"
+            echo "| Mode | $mode |"
+            echo "| Publish image / GitHub release | $needs_publish / $needs_release |"
             echo "| Reason | $reason |"
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "current=$current target=$target zoro=v$zoro_version has_update=$has_update ($reason)"
+          echo "current=$current target=$target zoro=v$zoro_version mode=$mode has_update=$has_update ($reason)"
 
       - name: Apply pin + version bump
-        if: steps.decide.outputs.has_update == 'true'
+        if: steps.decide.outputs.has_update == 'true' && steps.decide.outputs.mode == 'sync'
+        env:
+          TARGET: ${{ steps.decide.outputs.target }}
+          ZORO_VERSION: ${{ steps.decide.outputs.zoro_version }}
         run: |
           set -euo pipefail
-          scripts/bump-ompig.sh "${{ steps.decide.outputs.target }}" "${{ steps.decide.outputs.zoro_version }}"
+          scripts/bump-ompig.sh "$TARGET" "$ZORO_VERSION"
           git diff --stat
           { echo ""; echo "#### Bump diff"; echo '```diff'; git diff; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/setup-go@v5
-        if: steps.decide.outputs.has_update == 'true'
+        if: steps.decide.outputs.has_update == 'true' && steps.decide.outputs.mode == 'sync'
         with:
           go-version: "1.27"
 
       - name: Build target ompig-slim (SDK staging + validation binary)
-        if: steps.decide.outputs.has_update == 'true'
+        if: steps.decide.outputs.has_update == 'true' && steps.decide.outputs.mode == 'sync'
+        env:
+          TARGET: ${{ steps.decide.outputs.target }}
+          BASE: ${{ steps.decide.outputs.base }}
         run: |
           set -euo pipefail
-          target="${{ steps.decide.outputs.target }}"
-          git clone --depth 1 --branch "$target" \
+          git clone --depth 1 --branch "$TARGET" \
             "https://github.com/${UPSTREAM_REPO}.git" "$RUNNER_TEMP/ompig-slim"
           cd "$RUNNER_TEMP/ompig-slim"
           bash scripts/bootstrap-vendor.sh
           CGO_ENABLED=0 go build -mod=vendor -trimpath -ldflags="-s -w" \
             -o "$RUNNER_TEMP/ompig-slim-bin" ./cmd/ompig-slim
           version="$("$RUNNER_TEMP/ompig-slim-bin" --version)"
-          echo "built ompig-slim $version from $target"
-          test "$version" = "${{ steps.decide.outputs.base }}"
+          echo "built ompig-slim $version from $TARGET"
+          test "$version" = "$BASE"
           mkdir -p "$RUNNER_TEMP/pighome"
           PIG_HOME="$RUNNER_TEMP/pighome" HOME="$RUNNER_TEMP/pighome" \
             "$RUNNER_TEMP/ompig-slim-bin" extension init "$RUNNER_TEMP/scaffold" >/dev/null
           ls "$RUNNER_TEMP"/pighome/state/pigsdk/sdk-*/go.mod
 
       - name: Unit tests + vet (against target SDK)
-        if: steps.decide.outputs.has_update == 'true'
+        if: steps.decide.outputs.has_update == 'true' && steps.decide.outputs.mode == 'sync'
         env:
           PIG_HOME: ${{ runner.temp }}/pighome
         run: |
@@ -178,22 +291,24 @@ jobs:
           make vet
 
       - name: Build + validate (source and binary forms)
-        if: steps.decide.outputs.has_update == 'true'
+        if: steps.decide.outputs.has_update == 'true' && steps.decide.outputs.mode == 'sync'
         env:
           PIG_HOME: ${{ runner.temp }}/pighome
         run: make validate OMPIG_SLIM_BIN="$RUNNER_TEMP/ompig-slim-bin"
 
       - name: Fake-model E2E smoke
-        if: steps.decide.outputs.has_update == 'true'
+        if: steps.decide.outputs.has_update == 'true' && steps.decide.outputs.mode == 'sync'
         env:
           PIG_HOME: ${{ runner.temp }}/pighome
         run: OMPIG_SLIM_BIN="$RUNNER_TEMP/ompig-slim-bin" make smoke
 
       - uses: docker/setup-buildx-action@v3
-        if: steps.decide.outputs.has_update == 'true' && steps.decide.outputs.dry_run != 'true'
+        if: steps.decide.outputs.has_update == 'true' && steps.decide.outputs.mode == 'sync'
 
       - name: Image gate (amd64 build + in-image checks)
-        if: steps.decide.outputs.has_update == 'true' && steps.decide.outputs.dry_run != 'true'
+        if: steps.decide.outputs.has_update == 'true' && steps.decide.outputs.mode == 'sync'
+        env:
+          BASE: ${{ steps.decide.outputs.base }}
         run: |
           set -euo pipefail
           docker buildx build --platform linux/amd64 --load \
@@ -201,7 +316,7 @@ jobs:
             --cache-from type=gha --cache-to type=gha,mode=max .
           version="$(docker run --rm zoro:sync-check --version)"
           echo "ompig-slim in image: $version"
-          test "$version" = "${{ steps.decide.outputs.base }}"
+          test "$version" = "$BASE"
           docker run --rm zoro:sync-check install /opt/zoro/zoro --validate-only --json > /tmp/validate.json
           python3 - <<'PY'
           import json
@@ -214,17 +329,13 @@ jobs:
 
       - name: Commit bump, tag, push
         id: tagpush
-        if: steps.decide.outputs.has_update == 'true' && steps.decide.outputs.dry_run != 'true'
+        if: steps.decide.outputs.has_update == 'true' && steps.decide.outputs.mode == 'sync' && steps.decide.outputs.dry_run != 'true'
         env:
           TARGET: ${{ steps.decide.outputs.target }}
           ZORO_VERSION: ${{ steps.decide.outputs.zoro_version }}
           REASON: ${{ steps.decide.outputs.reason }}
         run: |
           set -euo pipefail
-          if [ "$GITHUB_REF_NAME" != "master" ]; then
-            echo "::error::sync releases only run from master (got ref $GITHUB_REF_NAME); re-run from master"
-            exit 1
-          fi
           if git rev-parse -q --verify "refs/tags/v${ZORO_VERSION}" >/dev/null; then
             echo "::error::tag v${ZORO_VERSION} already exists"
             exit 1
@@ -232,51 +343,126 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add Dockerfile .github/workflows/ci.yml README.md Makefile run.sh internal/report/report.go
-          if git diff --cached --quiet; then
-            echo "no file changes (pin/version already at target on HEAD) — tagging HEAD"
+          git fetch origin master
+          remote_tip="$(git rev-parse origin/master)"
+          tag_target=""
+          if git merge-base --is-ancestor "$remote_tip" HEAD; then
+            # Normal path: our bump (if any) sits on top of remote master.
+            if git diff --cached --quiet; then
+              echo "no file changes (pin/version already at target) — tagging HEAD"
+            else
+              git commit -m "chore(release): track ompig-slim ${TARGET} as zoro v${ZORO_VERSION}" \
+                -m "Auto-sync by the sync-ompig-slim workflow (${REASON})."
+              git push origin HEAD:master
+            fi
+            tag_target="$(git rev-parse HEAD)"
           else
-            git commit -m "chore(release): track ompig-slim ${TARGET} as zoro v${ZORO_VERSION}" \
-              -m "Auto-sync by the sync-ompig-slim workflow (${REASON})."
-            git push origin HEAD:master
+            # Diverged (e.g. re-run of an old run with a stale checkout):
+            # only proceed if remote master already contains this exact
+            # bump, and tag that tip instead of pushing our stale commit.
+            if git show "$remote_tip:Dockerfile" | grep -xF "ARG OMPIG_SLIM_REF=$TARGET" >/dev/null \
+               && git show "$remote_tip:internal/report/report.go" | grep -xF "const Version = \"$ZORO_VERSION\"" >/dev/null; then
+              echo "remote master already contains the $TARGET bump (stale checkout) — tagging remote tip $remote_tip"
+              tag_target="$remote_tip"
+            else
+              echo "::error::remote master has diverged and does not contain the $TARGET bump — refusing to push; start a fresh sync run"
+              exit 1
+            fi
           fi
-          git tag -a "v${ZORO_VERSION}" -m "zoro v${ZORO_VERSION} — ompig-slim ${TARGET} (auto-sync)"
+          git tag -a "v${ZORO_VERSION}" -m "zoro v${ZORO_VERSION} — ompig-slim ${TARGET} (auto-sync)" "$tag_target"
           git push origin "v${ZORO_VERSION}"
-          echo "pushed=true" >> "$GITHUB_OUTPUT"
-          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          echo "pushed tag v${ZORO_VERSION} at $(git rev-parse HEAD)"
+          {
+            echo "pushed=true"
+            echo "commit=$tag_target"
+          } >> "$GITHUB_OUTPUT"
+          echo "pushed tag v${ZORO_VERSION} at $tag_target"
 
-      - name: Dispatch publish + release on the new tag
-        id: dispatch
-        if: steps.tagpush.outputs.pushed == 'true'
+      - name: Verify release commit with full CI
+        if: steps.decide.outputs.has_update == 'true' && (steps.decide.outputs.mode == 'reconcile' || steps.tagpush.outputs.pushed == 'true')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MODE: ${{ steps.decide.outputs.mode }}
           ZORO_VERSION: ${{ steps.decide.outputs.zoro_version }}
         run: |
           set -euo pipefail
-          publish_url="$(gh workflow run publish.yml --ref "v${ZORO_VERSION}")"
-          release_url="$(gh workflow run release.yml --ref "v${ZORO_VERSION}")"
-          echo "publish run: $publish_url"
-          echo "release run: $release_url"
-          echo "publish_id=${publish_url##*/}" >> "$GITHUB_OUTPUT"
-          echo "release_id=${release_url##*/}" >> "$GITHUB_OUTPUT"
+          if [ "$MODE" = "reconcile" ]; then ci_ref="v${ZORO_VERSION}"; else ci_ref="master"; fi
+          tag_sha="$(git rev-parse "v${ZORO_VERSION}^{commit}")"
+          url="$(gh workflow run ci.yml --ref "$ci_ref" 2>/dev/null || true)"
+          id="${url##*/}"
+          if ! [[ "$id" =~ ^[0-9]+$ ]]; then
+            id="$(gh run list --workflow ci.yml --event workflow_dispatch --limit 10 \
+              --json databaseId,headSha \
+              --jq "[.[] | select(.headSha == \"$tag_sha\")][0].databaseId // empty" 2>/dev/null || true)"
+          fi
+          [ -n "$id" ] || { echo "::error::could not determine CI run id for $ci_ref"; exit 1; }
+          echo "CI run $id on $ci_ref: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${id}"
+          gh run watch "$id" --exit-status --interval 20
+
+      - name: Dispatch publish + release on the tag
+        id: dispatch
+        if: steps.decide.outputs.has_update == 'true' && (steps.decide.outputs.mode == 'reconcile' || steps.tagpush.outputs.pushed == 'true')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ZORO_VERSION: ${{ steps.decide.outputs.zoro_version }}
+          NEEDS_PUBLISH: ${{ steps.decide.outputs.needs_publish }}
+          NEEDS_RELEASE: ${{ steps.decide.outputs.needs_release }}
+        run: |
+          set -euo pipefail
+          tag_sha="$(git rev-parse "v${ZORO_VERSION}^{commit}")"
+          lookup_run() {
+            gh run list --workflow "$1" --event workflow_dispatch --limit 10 \
+              --json databaseId,headSha \
+              --jq "[.[] | select(.headSha == \"$tag_sha\")][0].databaseId // empty" 2>/dev/null || true
+          }
+          if [ "$NEEDS_PUBLISH" = "true" ]; then
+            url="$(gh workflow run publish.yml --ref "v${ZORO_VERSION}" 2>/dev/null || true)"
+            id="${url##*/}"
+            [[ "$id" =~ ^[0-9]+$ ]] || id="$(lookup_run publish.yml)"
+            echo "publish_id=$id" >> "$GITHUB_OUTPUT"
+            echo "publish run id: ${id:-<none>}"
+          fi
+          if [ "$NEEDS_RELEASE" = "true" ]; then
+            url="$(gh workflow run release.yml --ref "v${ZORO_VERSION}" 2>/dev/null || true)"
+            id="${url##*/}"
+            [[ "$id" =~ ^[0-9]+$ ]] || id="$(lookup_run release.yml)"
+            echo "release_id=$id" >> "$GITHUB_OUTPUT"
+            echo "release run id: ${id:-<none>}"
+          fi
 
       - name: Watch publish + release runs
-        if: steps.tagpush.outputs.pushed == 'true'
+        if: steps.decide.outputs.has_update == 'true' && (steps.decide.outputs.mode == 'reconcile' || steps.tagpush.outputs.pushed == 'true')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PUBLISH_ID: ${{ steps.dispatch.outputs.publish_id }}
-          RELEASE_ID: ${{ steps.dispatch.outputs.release_id }}
           ZORO_VERSION: ${{ steps.decide.outputs.zoro_version }}
           TARGET: ${{ steps.decide.outputs.target }}
+          MODE: ${{ steps.decide.outputs.mode }}
+          NEEDS_PUBLISH: ${{ steps.decide.outputs.needs_publish }}
+          NEEDS_RELEASE: ${{ steps.decide.outputs.needs_release }}
+          PUBLISH_ID: ${{ steps.dispatch.outputs.publish_id }}
+          RELEASE_ID: ${{ steps.dispatch.outputs.release_id }}
         run: |
           set -euo pipefail
-          gh run watch "$PUBLISH_ID" --exit-status --interval 30
-          gh run watch "$RELEASE_ID" --exit-status --interval 15
+          fail=0; publish_status="not needed"; release_status="not needed"
+          if [ "$NEEDS_PUBLISH" = "true" ]; then
+            if [ -n "${PUBLISH_ID:-}" ]; then
+              if gh run watch "$PUBLISH_ID" --exit-status --interval 30; then publish_status="success"; else publish_status="FAILED"; fail=1; fi
+            else
+              echo "::error::no publish run was dispatched"; publish_status="FAILED (not dispatched)"; fail=1
+            fi
+          fi
+          if [ "$NEEDS_RELEASE" = "true" ]; then
+            if [ -n "${RELEASE_ID:-}" ]; then
+              if gh run watch "$RELEASE_ID" --exit-status --interval 15; then release_status="success"; else release_status="FAILED"; fail=1; fi
+            else
+              echo "::error::no release run was dispatched"; release_status="FAILED (not dispatched)"; fail=1
+            fi
+          fi
           {
             echo ""
-            echo "### Released zoro \`v${ZORO_VERSION}\` (ompig-slim \`${TARGET}\`)"
+            echo "### Zoro \`v${ZORO_VERSION}\` (ompig-slim \`${TARGET}\`, mode: $MODE)"
             echo ""
             echo "- Image: \`ghcr.io/tmih06/zoro:${ZORO_VERSION}\` and \`:latest\`"
-            echo "- Publish run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${PUBLISH_ID}"
-            echo "- Release run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${RELEASE_ID}"
+            echo "- Publish: $publish_status ${PUBLISH_ID:+https://github.com/${GITHUB_REPOSITORY}/actions/runs/${PUBLISH_ID}}"
+            echo "- GitHub release: $release_status ${RELEASE_ID:+https://github.com/${GITHUB_REPOSITORY}/actions/runs/${RELEASE_ID}}"
           } >> "$GITHUB_STEP_SUMMARY"
+          exit "$fail"

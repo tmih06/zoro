@@ -164,7 +164,7 @@ Every new stable ompig-slim version — major, minor, **or patch** — cuts a ma
 | `v0.4.0` | `v0.4.0-zoro.1` |
 | `v0.4.0` (zoro-only rebuild) | `v0.4.0-zoro.2` |
 
-On a new version the workflow rewrites every pin (Dockerfile `OMPIG_SLIM_REF`, CI env, docs) and the plugin `Version` via `scripts/bump-ompig.sh`, verifies the result against the new ompig-slim (unit tests, validate, smoke E2E, amd64 image build + in-image checks — nothing is published if any of these fail), then commits, tags, publishes the multi-arch image to GHCR (`:latest` + `:<version>`), and creates the GitHub release.
+On a new version the workflow rewrites every pin (Dockerfile `OMPIG_SLIM_REF`, CI env, docs) and the plugin `Version` via `scripts/bump-ompig.sh`, verifies the result against the new ompig-slim (unit tests, validate, smoke E2E, amd64 image build + in-image checks — nothing is published if any of these fail), then commits, tags, re-verifies the tagged commit with the full CI workflow, publishes the multi-arch image to GHCR (`:latest` + `:<version>`), and creates the GitHub release. Each poll considers only the newest stable release, and if a run ever dies after tagging, the next scheduled run detects the missing image/release and re-dispatches just those pieces.
 
 ```sh
 # manual sync check / forced sync

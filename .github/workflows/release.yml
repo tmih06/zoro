@@ -42,5 +42,8 @@ jobs:
         with:
           files: zoro-*.tar.gz
           generate_release_notes: true
+          # Re-dispatching release on an existing tag (manual recovery)
+          # replaces the tarball instead of failing on the existing asset.
+          overwrite_files: true
           # The container image for this version is published by
           # publish-image.yml to ghcr.io/tmih06/zoro (./run.sh uses it).

@@ -11,6 +11,7 @@ import (
 
 var tsRe = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z`)
 var scanIDNormRe = regexp.MustCompile(`scan-[a-z0-9]+-[a-f0-9]{6}`)
+var versionNormRe = regexp.MustCompile(`"version": "[^"]*"`)
 
 func normalizeJSON(t *testing.T, data []byte) string {
 	t.Helper()
@@ -106,6 +107,13 @@ func TestReportGoldenScenario(t *testing.T) {
 		} else {
 			gNorm := scanIDNormRe.ReplaceAllString(tsRe.ReplaceAllString(string(golden), "TS"), "SCANID")
 			oNorm := scanIDNormRe.ReplaceAllString(tsRe.ReplaceAllString(string(got), "TS"), "SCANID")
+			if strings.HasSuffix(name, ".sarif") {
+				// SARIF driver.version tracks the plugin Version const,
+				// which changes on every release bump — normalize it so
+				// the golden stays valid across versions.
+				gNorm = versionNormRe.ReplaceAllString(gNorm, `"version": "VERSION"`)
+				oNorm = versionNormRe.ReplaceAllString(oNorm, `"version": "VERSION"`)
+			}
 			if oNorm != gNorm {
 				t.Errorf("%s mismatch:\n got: %s\nwant: %s", name, oNorm, gNorm)
 			}

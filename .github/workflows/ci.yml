@@ -4,6 +4,9 @@ on:
   push:
     branches: [master]
   pull_request:
+  # Dispatched by sync-ompig.yml on the auto-bumped commit/tag (bot pushes
+  # with GITHUB_TOKEN don't trigger push-based runs).
+  workflow_dispatch:
 
 permissions:
   contents: read
