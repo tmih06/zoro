@@ -1,0 +1,117 @@
+{
+  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+  "runs": [
+    {
+      "properties": {
+        "scan_id": "scan-mxiejx1y-240233",
+        "scan_mode": "quick",
+        "target": "example.com"
+      },
+      "results": [
+        {
+          "level": "error",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "repo"
+                },
+                "region": {
+                  "snippet": {
+                    "text": "GET repo"
+                  },
+                  "startLine": 1
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "**CVE in lodash** (HIGH, CVSS 7.5)\n\nproto pollution\n\nEvidence: **Advisory evidence:** `CVE-2021-23337` applies to `lodash` at installed version `4.17.20`. The advisory is fixed in `4.17.21`."
+          },
+          "partialFingerprints": {
+            "scan/reportId": "dep-0001",
+            "scan/title": "cve in lodash"
+          },
+          "properties": {
+            "confidence": null,
+            "cvss": 7.5,
+            "security-severity": "7.5",
+            "severity": "high",
+            "tags": [
+              "security",
+              "A04"
+            ],
+            "verification_method": null
+          },
+          "ruleId": "A04"
+        }
+      ],
+      "taxonomies": [
+        {
+          "name": "OWASP",
+          "taxon": [
+            {
+              "id": "A01",
+              "name": "Broken Access Control"
+            },
+            {
+              "id": "A02",
+              "name": "Cryptographic Failures"
+            },
+            {
+              "id": "A03",
+              "name": "Injection"
+            },
+            {
+              "id": "A04",
+              "name": "Insecure Design"
+            },
+            {
+              "id": "A05",
+              "name": "Security Misconfiguration"
+            },
+            {
+              "id": "A06",
+              "name": "Vulnerable and Outdated Components"
+            },
+            {
+              "id": "A07",
+              "name": "Identification and Authentication Failures"
+            },
+            {
+              "id": "A08",
+              "name": "Software and Data Integrity Failures"
+            },
+            {
+              "id": "A09",
+              "name": "Security Logging and Monitoring Failures"
+            },
+            {
+              "id": "A10",
+              "name": "Server-Side Request Forgery"
+            }
+          ],
+          "version": "2021"
+        }
+      ],
+      "tool": {
+        "driver": {
+          "name": "pentest-scan",
+          "rules": [
+            {
+              "id": "A04",
+              "name": "CVE in lodash",
+              "properties": {
+                "tags": [
+                  "security"
+                ]
+              }
+            }
+          ],
+          "version": "0.1.0"
+        }
+      }
+    }
+  ],
+  "version": "2.1.0"
+}

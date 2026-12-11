@@ -116,15 +116,7 @@ Before calling: list_reports to confirm what was filed, and list_coverage(outcom
 		func(c Call, st *Scan) string {
 			scan := st.Record()
 			allReports := st.ListReports()
-			var reports, disproven []Report
-			for _, r := range allReports {
-				status := reportStr(r, "status")
-				if status == "" || status == "confirmed" {
-					reports = append(reports, r)
-				} else {
-					disproven = append(disproven, r)
-				}
-			}
+			reports, disproven := SplitReportsByStatus(allReports)
 			coverage := st.ListCoverage()
 			var open []CoverageEntry
 			for _, e := range coverage {
@@ -135,7 +127,7 @@ Before calling: list_reports to confirm what was filed, and list_coverage(outcom
 			force := c.Bool("force")
 			reportTitles := map[string]bool{}
 			for _, r := range reports {
-				reportTitles[normalizeTitle(reportStr(r, "title"))] = true
+				reportTitles[normalizeTitle(r.Title)] = true
 			}
 			var unfiled []Note
 			for _, n := range st.ListNotes() {
@@ -152,56 +144,73 @@ Before calling: list_reports to confirm what was filed, and list_coverage(outcom
 					"unfiled_proven_findings": unfiledJSON(unfiled),
 				})
 			}
-			var forcedGaps map[string]any
+			var forcedGaps *IncompleteGaps
 			if force && (len(open) > 0 || len(unfiled) > 0) {
-				forcedGaps = map[string]any{
-					"forced":                  true,
-					"open_follow_ups":         openFollowUpsJSON(open),
-					"unfiled_proven_findings": unfiledJSON(unfiled),
+				forcedGaps = &IncompleteGaps{
+					Forced:                true,
+					OpenFollowUps:         openFollowUpRows(open),
+					UnfiledProvenFindings: unfiledRows(unfiled),
 				}
 			}
 			sessionFile := c.SessionFile()
 			mainUsage := MainSessionUsage(sessionFile)
 			sub := CollectSubagentMetrics(sessionFile)
-			var scanID, target, scanMode, startedAt any
+			var scanID, target, scanMode, startedAt *string
 			var duration *int64
 			if scan != nil {
-				scanID = scan.ScanID
-				target = scan.Target
-				scanMode = scan.ScanMode
-				startedAt = scan.StartedAt
-				if t, err := time.Parse("2006-01-02T15:04:05.000Z", scan.StartedAt); err == nil {
-					d := time.Since(t).Seconds()
-					di := int64(d + 0.5)
+				scanID = &scan.ScanID
+				target = &scan.Target
+				scanMode = &scan.ScanMode
+				startedAt = &scan.StartedAt
+				if tt, err := time.Parse("2006-01-02T15:04:05.000Z", scan.StartedAt); err == nil {
+					di := int64(time.Since(tt).Seconds() + 0.5)
 					duration = &di
 				}
 			}
-			var disprovenRows []map[string]any
+			var disprovenRows []DisprovenFindingRow
 			for _, r := range disproven {
-				disprovenRows = append(disprovenRows, map[string]any{
-					"id": r["id"], "title": r["title"], "status": r["status"], "reason": r["status_reason"],
+				disprovenRows = append(disprovenRows, DisprovenFindingRow{
+					ID: r.ID, Title: r.Title, Status: r.Status, Reason: r.StatusReason,
 				})
 			}
-			payload := map[string]any{
-				"scan_id": scanID, "target": target, "scan_mode": scanMode, "started_at": startedAt,
-				"finished_at": isoNow(), "executive_summary": c.Str("executive_summary"),
-				"metrics": map[string]any{
-					"duration_seconds":     intPtrOrNil(duration),
-					"main_session_tokens":  nullableInt(mainUsage.TotalTokens),
-					"main_session_cost":    nullableFloat(mainUsage.CostTotal),
-					"subagent_tokens":      nullableInt(sub.SubagentUsage.TotalTokens),
-					"subagent_cost":        nullableFloat(sub.SubagentUsage.CostTotal),
-					"subagent_runs":        sub.SubagentRuns,
-					"subagent_duration_ms": nullableInt(sub.SubagentDurationMs),
-				},
-				"findings":           reportsToAny(reports),
-				"disproven_findings": disprovenRows,
-				"coverage":           coverageToAny(coverage),
-				"open_follow_ups":    coverageToAny(open),
-				"degradations":       degradationToAny(st.ListDegradation()),
+			findings := reports
+			if findings == nil {
+				findings = []Report{}
 			}
-			if forcedGaps != nil {
-				payload["incomplete"] = forcedGaps
+			coverageRows := make([]CoverageRow, 0, len(coverage))
+			for _, e := range coverage {
+				coverageRows = append(coverageRows, CoverageRowFromEntry(e))
+			}
+			openRows := make([]CoverageRow, 0, len(open))
+			for _, e := range open {
+				openRows = append(openRows, CoverageRowFromEntry(e))
+			}
+			degradationRows := make([]DegradationRow, 0)
+			for _, d := range st.ListDegradation() {
+				degradationRows = append(degradationRows, DegradationRowFromEntry(d))
+			}
+			payload := FinalReport{
+				ScanID:           scanID,
+				Target:           target,
+				ScanMode:         scanMode,
+				StartedAt:        startedAt,
+				FinishedAt:       isoNow(),
+				ExecutiveSummary: c.Str("executive_summary"),
+				Metrics: FinalMetrics{
+					DurationSeconds:    duration,
+					MainSessionTokens:  int64PtrOrNil(mainUsage.TotalTokens),
+					MainSessionCost:    floatPtrOrNil(mainUsage.CostTotal),
+					SubagentTokens:     int64PtrOrNil(sub.SubagentUsage.TotalTokens),
+					SubagentCost:       floatPtrOrNil(sub.SubagentUsage.CostTotal),
+					SubagentRuns:       sub.SubagentRuns,
+					SubagentDurationMs: int64PtrOrNil(sub.SubagentDurationMs),
+				},
+				Findings:          findings,
+				DisprovenFindings: disprovenRows,
+				Coverage:          coverageRows,
+				OpenFollowUps:     openRows,
+				Degradations:      degradationRows,
+				Incomplete:        forcedGaps,
 			}
 			if err := st.WriteFinalReport(payload); err != nil {
 				return c.Fail(err.Error())
@@ -230,44 +239,18 @@ func finalMsg(forced bool) string {
 	return "Scan finished. Final report written (JSON + Markdown)."
 }
 
-func intPtrOrNil(p *int64) any {
-	if p == nil {
-		return nil
-	}
-	return *p
-}
-
-func nullableInt(v int64) any {
+func int64PtrOrNil(v int64) *int64 {
 	if v == 0 {
 		return nil
 	}
-	return v
+	return &v
 }
 
-func nullableFloat(v float64) any {
+func floatPtrOrNil(v float64) *float64 {
 	if v == 0 {
 		return nil
 	}
-	return v
-}
-
-func reportsToAny(reports []Report) []any {
-	out := make([]any, len(reports))
-	for i, r := range reports {
-		out[i] = r
-	}
-	return out
-}
-
-func coverageToAny(entries []CoverageEntry) []any {
-	out := make([]any, len(entries))
-	for i, e := range entries {
-		out[i] = map[string]any{
-			"id": e.ID, "surface": e.Surface, "riskArea": e.RiskArea, "outcome": e.Outcome,
-			"evidence": e.Evidence, "agent": e.Agent, "createdAt": e.CreatedAt, "updatedAt": e.UpdatedAt,
-		}
-	}
-	return out
+	return &v
 }
 
 func openFollowUpsJSON(open []CoverageEntry) []map[string]any {
@@ -375,6 +358,26 @@ func binarySaverForScan(bound *Scan) BinarySaver {
 		}
 		return path
 	}
+}
+
+func openFollowUpRows(open []CoverageEntry) []OpenFollowUpRow {
+	out := make([]OpenFollowUpRow, 0, len(open))
+	for _, e := range open {
+		ev := e.Evidence
+		if len(ev) > 200 {
+			ev = ev[:200]
+		}
+		out = append(out, OpenFollowUpRow{Evidence: ev, ID: e.ID, RiskArea: e.RiskArea, Surface: e.Surface})
+	}
+	return out
+}
+
+func unfiledRows(notes []Note) []UnfiledFindingRow {
+	out := make([]UnfiledFindingRow, 0, len(notes))
+	for _, n := range notes {
+		out = append(out, UnfiledFindingRow{NoteID: n.ID, Title: n.Title})
+	}
+	return out
 }
 
 func regTerminalPython(reg registrar, ex Executor) {

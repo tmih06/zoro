@@ -489,16 +489,8 @@ func ThreatSlug(target string) string {
 
 // --- reports ----------------------------------------------------------------
 
-// Report is a filed finding: an open JSON record read dynamically by
-// renderers and tools (typed deepening lands with the report module).
-type Report = map[string]any
-
-func reportStr(r Report, key string) string {
-	if v, ok := r[key].(string); ok {
-		return v
-	}
-	return ""
-}
+// Report storage on the bound Scan (typed value defined in report.go).
+// Persistence stays here; shape/transitions live in the report module.
 
 func (s *Scan) nextReportID(prefix string) (string, error) {
 	if !validID(prefix) {
@@ -518,35 +510,35 @@ func (s *Scan) nextReportID(prefix string) (string, error) {
 	return fmt.Sprintf("%s-%04d", prefix, max+1), nil
 }
 
-func (s *Scan) AddReport(prefix string, report Report) (Report, error) {
+func (s *Scan) AddReport(prefix string, report *Report) (*Report, error) {
 	id, err := s.nextReportID(prefix)
 	if err != nil {
 		return nil, err
 	}
-	report["id"] = id
+	report.ID = id
+	report.mark("id")
 	if err := s.writeReportFiles(report); err != nil {
 		return nil, err
 	}
 	return report, nil
 }
 
-func (s *Scan) writeReportFiles(report Report) error {
-	id := reportStr(report, "id")
-	if !validID(id) {
+func (s *Scan) writeReportFiles(report *Report) error {
+	if !validID(report.ID) {
 		return fmt.Errorf("invalid report id")
 	}
 	data, err := json.MarshalIndent(report, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err := s.store.atomicWrite(filepath.Join(s.dir, "reports", id+".json"), data); err != nil {
+	if err := s.store.atomicWrite(filepath.Join(s.dir, "reports", report.ID+".json"), data); err != nil {
 		return err
 	}
-	return s.store.atomicWrite(filepath.Join(s.dir, "reports", id+".md"),
-		[]byte(RenderReportMarkdown(report)))
+	return s.store.atomicWrite(filepath.Join(s.dir, "reports", report.ID+".md"),
+		[]byte(RenderReportMarkdown(*report)))
 }
 
-func (s *Scan) GetReport(id string) Report {
+func (s *Scan) GetReport(id string) *Report {
 	if !validID(id) {
 		return nil
 	}
@@ -554,21 +546,21 @@ func (s *Scan) GetReport(id string) Report {
 	if !ok {
 		return nil
 	}
-	return *r
+	return r
 }
 
-func (s *Scan) PutReport(report Report) error { return s.writeReportFiles(report) }
+func (s *Scan) PutReport(report *Report) error { return s.writeReportFiles(report) }
 
 func (s *Scan) ListReports() []Report {
 	out := listJSON[Report](filepath.Join(s.dir, "reports"))
 	sort.Slice(out, func(i, j int) bool {
-		return reportStr(out[i], "createdAt") < reportStr(out[j], "createdAt")
+		return out[i].CreatedAt < out[j].CreatedAt
 	})
 	return out
 }
 
 // WriteFinalReport writes final-report.json/.md/.sarif for a finish_scan payload.
-func (s *Scan) WriteFinalReport(payload map[string]any) error {
+func (s *Scan) WriteFinalReport(payload FinalReport) error {
 	data, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {
 		return err

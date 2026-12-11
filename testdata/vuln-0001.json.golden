@@ -1,0 +1,68 @@
+{
+  "agent": "golden",
+  "assumptions": "assumed",
+  "code_locations": [
+    {
+      "file": "app/login.go",
+      "start_line": 10
+    }
+  ],
+  "confidence": "high",
+  "confidence_rationale": null,
+  "counterevidence": "none: baseline differs",
+  "createdAt": "2026-12-11T03:04:22.295Z",
+  "cve": null,
+  "cvss": 7.5,
+  "cvss_breakdown": {
+    "attack_complexity": "L",
+    "attack_vector": "N",
+    "availability": "N",
+    "confidentiality": "H",
+    "integrity": "N",
+    "privileges_required": "N",
+    "scope": "U",
+    "user_interaction": "N"
+  },
+  "cwe": "CWE-89",
+  "description": "desc",
+  "endpoint": "/login",
+  "evidence": "union select password hash extracted",
+  "findingClass": "dynamic",
+  "fix_effort": "low",
+  "fix_pr_body": null,
+  "fix_verification": null,
+  "http_exchange_ids": [],
+  "id": "vuln-0001",
+  "impact": "extract credentials token data",
+  "method": "POST",
+  "poc_description": "pd",
+  "poc_script_code": "curl x",
+  "remediation_steps": "fix it",
+  "revisions": [
+    {
+      "agent": "golden",
+      "at": "2026-12-11T03:04:22.295Z",
+      "fields": [
+        "title"
+      ],
+      "reason": "title polish"
+    },
+    {
+      "agent": "golden",
+      "at": "2026-12-11T03:04:22.296Z",
+      "fields": [
+        "status"
+      ],
+      "reason": "status→disproven: reproduced as benign echo, not injection"
+    }
+  ],
+  "severity": "high",
+  "severity_change_conditions": "drop if patched",
+  "status": "disproven",
+  "status_reason": "reproduced as benign echo, not injection",
+  "target": "example.com",
+  "technical_analysis": "ta",
+  "title": "SQL injection in login form",
+  "updatedAt": "2026-12-11T03:04:22.296Z",
+  "verification_method": null
+}

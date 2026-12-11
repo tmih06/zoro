@@ -1,0 +1,64 @@
+# SQL injection in login form
+
+**ID:** vuln-0001
+**Severity:** HIGH
+**Found:** 2026-12-11T03:04:22.295Z
+**Target:** example.com
+**Endpoint:** /login
+**Method:** POST
+**CWE:** CWE-89
+**CVSS:** 7.5
+**Confidence:** High
+**Fix Effort:** Low
+
+## Description
+
+desc
+
+## Evidence
+
+union select password hash extracted
+
+## Impact
+
+extract credentials token data
+
+## Counterevidence
+
+none: baseline differs
+
+## What Would Change This Severity
+
+drop if patched
+
+## Technical Analysis
+
+ta
+
+## Proof of Concept
+
+pd
+
+```python
+curl x
+```
+
+## Code Analysis
+
+**Location 1:** `app/login.go` (line 10)
+
+## Remediation
+
+fix it
+
+## Assumptions
+
+assumed
+
+## Update History
+
+**2026-12-11T03:04:22.295Z** — golden updated: title
+  Reason: title polish
+
+**2026-12-11T03:04:22.296Z** — golden updated: status
+  Reason: status→disproven: reproduced as benign echo, not injection

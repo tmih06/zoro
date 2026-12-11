@@ -692,44 +692,15 @@ type DuplicateKey struct {
 
 // DuplicateReport finds an exact (title+target) duplicate, then — when fuzzy
 // is non-nil — a canonical-key or high-Jaccard-title match.
-func (s *Scan) DuplicateReport(title, target string, fuzzy *DuplicateKey) Report {
+func (s *Scan) DuplicateReport(title, target string, fuzzy *DuplicateKey) *Report {
 	reports := s.ListReports()
-	t := normalizeTitle(title)
-	tgt := strings.ToLower(strings.TrimSpace(target))
-	for _, r := range reports {
-		if normalizeTitle(reportStr(r, "title")) == t &&
-			strings.ToLower(strings.TrimSpace(reportStr(r, "target"))) == tgt {
-			return r
-		}
+	if dup := FindDuplicate(reports, title, target); dup != nil {
+		return dup
 	}
 	if fuzzy == nil {
 		return nil
 	}
-	ep := target
-	if fuzzy.Endpoint != nil {
-		ep = *fuzzy.Endpoint
-	}
-	mth, c := "", ""
-	if fuzzy.Method != nil {
-		mth = *fuzzy.Method
-	}
-	if fuzzy.CWE != nil {
-		c = *fuzzy.CWE
-	}
-	key := FindingKey(mth, ep, "", c)
-	for _, r := range reports {
-		ep2 := reportStr(r, "endpoint")
-		if ep2 == "" {
-			ep2 = reportStr(r, "target")
-		}
-		if FindingKey(reportStr(r, "method"), ep2, "", reportStr(r, "cwe")) == key {
-			return r
-		}
-		if JaccardSimilarity(t, normalizeTitle(reportStr(r, "title"))) > 0.7 {
-			return r
-		}
-	}
-	return nil
+	return FindFuzzyDuplicate(reports, title, target, fuzzy.Endpoint, fuzzy.Method, fuzzy.CWE)
 }
 
 // EvidenceGrounded reports whether evidence contains a verbatim 20-char

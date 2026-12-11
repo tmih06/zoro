@@ -1,0 +1,17 @@
+# Security Penetration Test Report
+
+**Target:** example.com
+**Scan ID:** scan-mxiejx1y-240233
+**Mode:** quick
+**Started:** 2026-12-11T03:04:22.294Z
+**Finished:** 2026-12-11T03:04:22.296Z
+
+## Executive Summary
+
+golden run
+
+## Findings (1)
+
+| ID | Severity | Title | File |
+| --- | --- | --- | --- |
+| VULN-01 | HIGH | CVE in lodash | [reports/dep-0001.md](reports/dep-0001.md) |

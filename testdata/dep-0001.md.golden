@@ -1,0 +1,41 @@
+# CVE in lodash
+
+**ID:** dep-0001
+**Severity:** HIGH
+**Found:** 2026-12-11T03:04:22.295Z
+**Target:** repo
+**Package:** lodash
+**Ecosystem:** npm
+**Installed Version:** 4.17.20
+**Fixed Version:** 4.17.21
+**Manifest:** package-lock.json
+**Reachability:** unknown
+**CVE:** CVE-2021-23337
+**CVSS:** 7.5
+**Advisory CVSS:** 7.2
+**Contextual CVSS Vector:** CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N
+**Fix Effort:** Trivial
+
+## Description
+
+proto pollution
+
+## Evidence
+
+**Advisory evidence:** `CVE-2021-23337` applies to `lodash` at installed version `4.17.20`. The advisory is fixed in `4.17.21`.
+
+## Impact
+
+pollution
+
+## Contextual CVSS
+
+used in request handling
+
+## Remediation
+
+upgrade
+
+## Assumptions
+
+reachable

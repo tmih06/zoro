@@ -162,16 +162,17 @@ func TestStoreRoundTrip(t *testing.T) {
 		t.Fatal("internal hosts must be refused")
 	}
 	// Report filing writes JSON + MD sibling.
-	rep, err := sst.AddReport("vuln", Report{
-		"findingClass": "dynamic", "agent": "reporter", "createdAt": isoNow(), "updatedAt": isoNow(),
-		"revisions": []any{}, "title": "Test finding", "severity": "high", "cvss": 7.5,
-		"description": "d", "target": "example.com",
+	score := 7.5
+	rep, err := sst.AddReport("vuln", &Report{
+		FindingClass: FindingDynamic, Agent: "reporter", CreatedAt: isoNow(), UpdatedAt: isoNow(),
+		Revisions: []Revision{}, Title: "Test finding", Severity: "high", Cvss: &score,
+		Description: "d", Target: "example.com",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rep["id"] != "vuln-0001" {
-		t.Fatalf("report id: %v", rep["id"])
+	if rep.ID != "vuln-0001" {
+		t.Fatalf("report id: %v", rep.ID)
 	}
 	if _, err := os.Stat(filepath.Join(sst.Dir(), "reports", "vuln-0001.md")); err != nil {
 		t.Fatalf("report md sibling: %v", err)

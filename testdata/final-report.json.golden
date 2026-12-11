@@ -1,0 +1,73 @@
+{
+  "coverage": [],
+  "degradations": [],
+  "disproven_findings": [
+    {
+      "id": "vuln-0001",
+      "reason": "reproduced as benign echo, not injection",
+      "status": "disproven",
+      "title": "SQL injection in login form"
+    }
+  ],
+  "executive_summary": "golden run",
+  "findings": [
+    {
+      "agent": "golden",
+      "assumptions": "reachable",
+      "createdAt": "2026-12-11T03:04:22.295Z",
+      "cve": "CVE-2021-23337",
+      "cvss": 7.5,
+      "cwe": null,
+      "dependency_metadata": {
+        "advisory_cvss": 7.2,
+        "contextual_cvss_breakdown": {
+          "attack_complexity": "L",
+          "attack_vector": "N",
+          "availability": "N",
+          "confidentiality": "H",
+          "integrity": "N",
+          "privileges_required": "N",
+          "scope": "U",
+          "user_interaction": "N"
+        },
+        "contextual_cvss_reasoning": "used in request handling",
+        "contextual_cvss_score": 7.5,
+        "contextual_cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+        "fixed_version": "4.17.21",
+        "installed_version": "4.17.20",
+        "manifest_path": "package-lock.json",
+        "package_ecosystem": "npm",
+        "package_name": "lodash",
+        "reachability": "unknown"
+      },
+      "description": "proto pollution",
+      "evidence": "**Advisory evidence:** `CVE-2021-23337` applies to `lodash` at installed version `4.17.20`. The advisory is fixed in `4.17.21`.",
+      "findingClass": "dependency_cve",
+      "fix_effort": "trivial",
+      "id": "dep-0001",
+      "impact": "pollution",
+      "remediation_steps": "upgrade",
+      "revisions": [],
+      "severity": "high",
+      "target": "repo",
+      "technical_analysis": null,
+      "title": "CVE in lodash",
+      "updatedAt": "2026-12-11T03:04:22.295Z"
+    }
+  ],
+  "finished_at": "2026-12-11T03:04:22.296Z",
+  "metrics": {
+    "duration_seconds": 0,
+    "main_session_cost": null,
+    "main_session_tokens": null,
+    "subagent_cost": null,
+    "subagent_duration_ms": null,
+    "subagent_runs": 0,
+    "subagent_tokens": null
+  },
+  "open_follow_ups": [],
+  "scan_id": "scan-mxiejx1y-240233",
+  "scan_mode": "quick",
+  "started_at": "2026-12-11T03:04:22.294Z",
+  "target": "example.com"
+}
