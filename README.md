@@ -166,6 +166,8 @@ Complete port: all 47 tools, 6 agents, 80 skills, prompt template, state store, 
 - **Metrics** come from parsing ompig-slim JSONL transcripts (same usage shapes as omp) instead of omp's `getUsageStatistics`.
 - **`NormalizePath`** applies UUID/OID segment rules before the numeric rule (the TS numeric-first order mangled UUIDs starting with digits).
 - **`BoundOutput`** keeps the TS timeout/binary rules; the minified-JS dense-preview branch is not ported.
+- **Image `PATH` order** puts `/usr/local/bin` before `/opt/venv/bin`, so ProjectDiscovery's `httpx` wins over the pip `httpx` console script of the same name (omp-strix's order shadowed it; venv-only tools like `semgrep` still resolve).
+- **Host disk:** building/loading this ~3 GB image needs roughly 10 GB free on the partition holding Docker's containerd content store (`/var/lib/containerd` by default) — export unpacks layers there. On the original dev host that 46 GB `/` was full, so verification used `docker buildx build --output type=tar,dest=~/zoro-image.tar` (streams to the large `/home` partition) plus a user-namespace chroot of the extracted rootfs. If `docker build` fails with `no space left on device` during export, free space on `/` or move containerd's root (`--root` in its config) onto a larger partition, then re-run `./run.sh`.
 - The extension also **self-installs its baked assets** (agents, theme, `subagents.json` — only when absent) so it works when installed on a bare ompig-slim without the container.
 
 ## License

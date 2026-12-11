@@ -233,8 +233,11 @@ RUN grep -v '^\s*#' /tmp/tools-apt.txt | grep -v '^\s*$' | tr '\n' ' ' > /tmp/ap
     && rm -rf /var/lib/apt/lists/* /tmp/debs /tmp/apt.list /tmp/tools-apt.txt
 
 # Python tools come from the pipbuild venv — no pip in the final image.
+# PATH puts /usr/local/bin first so ProjectDiscovery's httpx (copied there
+# below) wins over the pip httpx console script of the same name; venv-only
+# tools (semgrep, netexec, …) still resolve from /opt/venv/bin.
 COPY --from=pipbuild /opt/venv /opt/venv
-ENV PATH="/opt/venv/bin:$PATH"
+ENV PATH="/usr/local/bin:/opt/venv/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 # jwt_tool is a single-script repo (no packaging): clone + wrapper.
 RUN git clone --depth 1 https://github.com/ticarpi/jwt_tool /opt/jwt_tool \
