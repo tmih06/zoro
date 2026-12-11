@@ -15,8 +15,6 @@ import (
 	"regexp"
 	"strings"
 	"time"
-
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
 )
 
 func nowUnixMilli() int64 { return time.Now().UnixMilli() }
@@ -40,8 +38,8 @@ func sanitizeExternal(content string) string {
 	}, "\n")
 }
 
-func regFetchURL(reg regFunc, ex Executor) {
-	reg("fetch_url", "Fetch URL", `Fetch a web page or API response and return clean text/markdown — SSRF-guarded and prompt-injection-sanitized.
+func regFetchURL(reg registrar, ex Executor) {
+	reg.Tool("fetch_url", "Fetch URL", `Fetch a web page or API response and return clean text/markdown — SSRF-guarded and prompt-injection-sanitized.
 
 Use this for reading external intel: NVD/MITRE/GHSA advisories, CVE write-ups, vendor docs, JSON APIs, exploit-db entries. Do NOT use it for active testing against the target (that's bash + curl/sqlmap/nuclei).
 
@@ -50,19 +48,19 @@ Blocked: cloud metadata endpoints (169.254.169.254, metadata.google.internal), R
 			"url":        sProp("The URL to fetch (http/https only)."),
 			"max_length": numProp("Max characters to return (default 50000)."),
 		}, "url"),
-		func(ctx sdk.Context, params map[string]any) (any, error) {
-			rawURL := strings.TrimSpace(pStr(params, "url"))
+		func(c Call) string {
+			rawURL := strings.TrimSpace(c.Str("url"))
 			if rawURL == "" {
-				return errJSON("url is required"), nil
+				return c.Fail("url is required")
 			}
 			if !regexp.MustCompile(`(?i)^https?://`).MatchString(rawURL) {
-				return errJSON("Only http:// and https:// URLs are allowed"), nil
+				return c.Fail("Only http:// and https:// URLs are allowed")
 			}
 			if BlockedFetchURL(rawURL) {
-				return jstr(map[string]any{"success": false, "error": fmt.Sprintf("Blocked: %s resolves to a restricted address (metadata/internal)", rawURL)}), nil
+				return c.JSON(map[string]any{"success": false, "error": fmt.Sprintf("Blocked: %s resolves to a restricted address (metadata/internal)", rawURL)})
 			}
 			maxLen := 50000
-			if v, ok := params["max_length"].(float64); ok {
+			if v, ok := c.Raw("max_length").(float64); ok {
 				maxLen = int(v)
 				if maxLen < 1024 {
 					maxLen = 1024
@@ -80,13 +78,13 @@ Blocked: cloud metadata endpoints (169.254.169.254, metadata.google.internal), R
 				},
 			})
 			if err != nil {
-				return jstr(map[string]any{"success": false, "error": "Fetch failed: " + err.Error()}), nil
+				return c.JSON(map[string]any{"success": false, "error": "Fetch failed: " + err.Error()})
 			}
 			if res.Status >= 300 && res.Status < 400 {
-				return jstr(map[string]any{"success": false, "error": "Redirect refused; fetch the next URL explicitly after checking its destination."}), nil
+				return c.JSON(map[string]any{"success": false, "error": "Redirect refused; fetch the next URL explicitly after checking its destination."})
 			}
 			if BlockedFetchURL(res.FinalURL) && res.FinalURL != rawURL {
-				return jstr(map[string]any{"success": false, "error": "Redirect to restricted address blocked: " + res.FinalURL}), nil
+				return c.JSON(map[string]any{"success": false, "error": "Redirect to restricted address blocked: " + res.FinalURL})
 			}
 			body := res.Body
 			if len(body) > maxLen {
@@ -94,10 +92,10 @@ Blocked: cloud metadata endpoints (169.254.169.254, metadata.google.internal), R
 			} else if res.SizeDownload > capBytes {
 				body = fmt.Sprintf("%s\n\n[… truncated — %d bytes total …]", body, res.SizeDownload)
 			}
-			return jstr(map[string]any{
+			return c.JSON(map[string]any{
 				"success": true, "status": res.Status, "url": res.FinalURL,
 				"content_type": res.ContentType, "body": sanitizeExternal(body),
-			}), nil
+			})
 		})
 }
 
@@ -105,8 +103,8 @@ Blocked: cloud metadata endpoints (169.254.169.254, metadata.google.internal), R
 
 var proofMarkerRe = regexp.MustCompile(`(?i)\b(uid=|gid=|root:|/etc/passwd|/etc/shadow|union select|information_schema|@@version|interactsh|oast|callback received|169\.254\.169\.254|password hash|nt authority\\)\b`)
 
-func regFinishScan(reg regFunc, ex Executor) {
-	reg("finish_scan", "Finish Scan", `Close the scan and write the final report.
+func regFinishScan(reg registrar, ex Executor) {
+	reg.ScanTool("finish_scan", "Finish Scan", `Close the scan and write the final report.
 
 Call only when testing is complete: every hypothesis resolved, coverage reconciled, findings filed. Assembles final-report.json plus a human-readable final-report.md in the scan directory from the reports, coverage ledger, and threat models, and marks the scan finished. Testing mode stays on afterward so the operator can keep discussing the findings — toggling it off ends the mode. Each filed report also carries a sibling .md next to its .json under reports/.
 GATE: the call is REJECTED while any coverage entry is still needs_follow_up, or while a findings note carries concrete exploit proof (uid=, /etc/passwd, union select, OOB callback, …) that was never filed as a report. Resolve them first — or pass force=true to close with the gaps disclosed in the report.
@@ -115,12 +113,7 @@ Before calling: list_reports to confirm what was filed, and list_coverage(outcom
 			"executive_summary": sProp("Short summary of the scan's outcome for the report header."),
 			"force":             boolProp("Set true to finish despite open follow-ups or unfiled proven findings — the gaps are disclosed in the report instead of blocking."),
 		}, "executive_summary"),
-		func(ctx sdk.Context, params map[string]any) (any, error) {
-			sc := ResolveScope(ctx)
-			st, err := sc.Store.BoundScan()
-			if err != nil {
-				return noScan(), nil
-			}
+		func(c Call, st *Scan) string {
 			scan := st.Record()
 			allReports := st.ListReports()
 			var reports, disproven []Report
@@ -139,7 +132,7 @@ Before calling: list_reports to confirm what was filed, and list_coverage(outcom
 					open = append(open, e)
 				}
 			}
-			force := pBool(params, "force")
+			force := c.Bool("force")
 			reportTitles := map[string]bool{}
 			for _, r := range reports {
 				reportTitles[normalizeTitle(reportStr(r, "title"))] = true
@@ -152,12 +145,12 @@ Before calling: list_reports to confirm what was filed, and list_coverage(outcom
 				}
 			}
 			if !force && (len(open) > 0 || len(unfiled) > 0) {
-				return jstr(map[string]any{
+				return c.JSON(map[string]any{
 					"success":                 false,
 					"error":                   "Scan cannot finish: unresolved work remains. Resolve each item or call finish_scan with force=true to close with gaps disclosed.",
 					"open_follow_ups":         openFollowUpsJSON(open),
 					"unfiled_proven_findings": unfiledJSON(unfiled),
-				}), nil
+				})
 			}
 			var forcedGaps map[string]any
 			if force && (len(open) > 0 || len(unfiled) > 0) {
@@ -167,11 +160,7 @@ Before calling: list_reports to confirm what was filed, and list_coverage(outcom
 					"unfiled_proven_findings": unfiledJSON(unfiled),
 				}
 			}
-			filePtr, _ := ctx.GetSessionFile()
-			sessionFile := ""
-			if filePtr != nil {
-				sessionFile = *filePtr
-			}
+			sessionFile := c.SessionFile()
 			mainUsage := MainSessionUsage(sessionFile)
 			sub := CollectSubagentMetrics(sessionFile)
 			var scanID, target, scanMode, startedAt any
@@ -195,7 +184,7 @@ Before calling: list_reports to confirm what was filed, and list_coverage(outcom
 			}
 			payload := map[string]any{
 				"scan_id": scanID, "target": target, "scan_mode": scanMode, "started_at": startedAt,
-				"finished_at": isoNow(), "executive_summary": pStr(params, "executive_summary"),
+				"finished_at": isoNow(), "executive_summary": c.Str("executive_summary"),
 				"metrics": map[string]any{
 					"duration_seconds":     intPtrOrNil(duration),
 					"main_session_tokens":  nullableInt(mainUsage.TotalTokens),
@@ -215,10 +204,10 @@ Before calling: list_reports to confirm what was filed, and list_coverage(outcom
 				payload["incomplete"] = forcedGaps
 			}
 			if err := st.WriteFinalReport(payload); err != nil {
-				return errJSON(err.Error()), nil
+				return c.Fail(err.Error())
 			}
-			sc.Store.EndScan()
-			ex.CloseTerminals(sc.Store.stateRoot())
+			st.store.EndScan()
+			ex.CloseTerminals(st.store.stateRoot())
 			resp := map[string]any{
 				"success":           true,
 				"message":           finalMsg(forcedGaps != nil),
@@ -230,7 +219,7 @@ Before calling: list_reports to confirm what was filed, and list_coverage(outcom
 			if forcedGaps != nil {
 				resp["incomplete"] = true
 			}
-			return jstr(resp), nil
+			return c.JSON(resp)
 		})
 }
 
@@ -388,8 +377,8 @@ func binarySaverForScan(bound *Scan) BinarySaver {
 	}
 }
 
-func regTerminalPython(reg regFunc, ex Executor) {
-	reg("terminal", "Terminal", `Run commands in a persistent interactive shell session — for SSH, nc, msfconsole, python REPLs, and other stateful tools.
+func regTerminalPython(reg registrar, ex Executor) {
+	reg.Tool("terminal", "Terminal", `Run commands in a persistent interactive shell session — for SSH, nc, msfconsole, python REPLs, and other stateful tools.
 
 Unlike bash (one-shot), terminal keeps a session alive across calls. Use session_id to send input to an existing session, or omit to spawn a new one. Sessions run inside the zoro container.
 
@@ -405,13 +394,12 @@ Actions:
 			"input":      sProp("Input to write for send (newline appended automatically)."),
 			"command":    sProp("Command to run for spawn (default: bash)."),
 		}),
-		func(ctx sdk.Context, params map[string]any) (any, error) {
-			sc := ResolveScope(ctx)
-			owner := sc.Store.stateRoot()
-			return jstr(terminalAction(ex, owner, pStr(params, "action"), strings.TrimSpace(pStr(params, "session_id")), pStr(params, "input"), pStr(params, "command"))), nil
+		func(c Call) string {
+			owner := c.RootStore().stateRoot()
+			return c.JSON(terminalAction(ex, owner, c.Str("action"), strings.TrimSpace(c.Str("session_id")), c.Str("input"), c.Str("command")))
 		})
 
-	reg("python", "Python", `Run a Python script in the container — for exploit development, payload encoding/decoding, crypto, and data processing.
+	reg.Tool("python", "Python", `Run a Python script in the container — for exploit development, payload encoding/decoding, crypto, and data processing.
 
 Unlike bash (which runs shell commands), python executes a script directly. Use it for: writing exploit PoCs, encoding/decoding payloads (base64, URL, hex), crypto operations (JWT signing, hash cracking), parsing tool output, and any task where a script is cleaner than a shell one-liner.
 
@@ -420,26 +408,26 @@ stdout/stderr are captured and returned.`,
 			"code":    sProp("The Python script to execute."),
 			"timeout": numProp("Timeout in seconds (default 60)."),
 		}, "code"),
-		func(ctx sdk.Context, params map[string]any) (any, error) {
-			code := pStr(params, "code")
+		func(c Call) string {
+			code := c.Str("code")
 			if strings.TrimSpace(code) == "" {
-				return errJSON("code is required"), nil
+				return c.Fail("code is required")
 			}
-			timeoutS := int(pNum(params, "timeout", 60))
+			timeoutS := int(c.Num("timeout", 60))
 			if timeoutS < 5 {
 				timeoutS = 5
 			}
 			if timeoutS > 300 {
 				timeoutS = 300
 			}
-			st, _ := scanStore(ctx)
+			st := c.ScanStore()
 			res := ex.Run(context.Background(), RunRequest{Argv: []string{"python3", "-c", code}, TimeoutS: timeoutS})
 			text, savedTo := BoundOutput(res.Output, res.TimedOut, timeoutS, binarySaverForScan(st))
 			details := map[string]any{"exitCode": res.Code, "timedOut": res.TimedOut}
 			if savedTo != "" {
 				details["savedTo"] = savedTo
 			}
-			return jstr(map[string]any{"success": true, "output": text, "details": details}), nil
+			return c.JSON(map[string]any{"success": true, "output": text, "details": details})
 		})
 }
 
@@ -532,11 +520,11 @@ func randMarker() string {
 	return hex.EncodeToString(b)
 }
 
-func regVerifyTools(reg regFunc, ex Executor) {
+func regVerifyTools(reg registrar, ex Executor) {
 	timeoutOf := func(p map[string]any, def int) int {
 		return int(pNum(p, "timeout", float64(def)))
 	}
-	reg("verify_sqli", "Verify SQLi", `Deterministic SQLi verification — sends a baseline request and a probe with a tautology payload, then compares status/length/timing.
+	reg.Tool("verify_sqli", "Verify SQLi", `Deterministic SQLi verification — sends a baseline request and a probe with a tautology payload, then compares status/length/timing.
 
 Returns a verdict: confirmed (probe differs materially from baseline), rejected (identical responses), or inconclusive (network error, ambiguous diff). Use this before filing a SQLi report — never file on reflection alone.`,
 		objSchema(map[string]any{
@@ -544,17 +532,17 @@ Returns a verdict: confirmed (probe differs materially from baseline), rejected 
 			"param":   sProp("The parameter name to inject into."),
 			"timeout": numProp("Timeout in seconds (default 15)."),
 		}, "url", "param"),
-		func(ctx sdk.Context, params map[string]any) (any, error) {
-			u := strings.TrimSpace(pStr(params, "url"))
-			param := strings.TrimSpace(pStr(params, "param"))
+		func(c Call) string {
+			u := strings.TrimSpace(c.Str("url"))
+			param := strings.TrimSpace(c.Str("param"))
 			if u == "" || param == "" {
-				return errJSON("url and param are required"), nil
+				return c.Fail("url and param are required")
 			}
 			b, p, err := httpPair(context.Background(), ex, u, func(x string) string {
 				return replaceParamRegex(x, param, "' OR '1'='1")
-			}, timeoutOf(params, 15))
+			}, timeoutOf(c.All(), 15))
 			if err != nil {
-				return jstr(map[string]any{"success": false, "error": "verify_sqli failed: " + err.Error()}), nil
+				return c.JSON(map[string]any{"success": false, "error": "verify_sqli failed: " + err.Error()})
 			}
 			var v verdictResult
 			if b.Status != p.Status || absInt(b.Length-p.Length) > 50 {
@@ -570,10 +558,10 @@ Returns a verdict: confirmed (probe differs materially from baseline), rejected 
 					BaselineStatus: intPtr(b.Status), ProbeStatus: intPtr(p.Status),
 				}
 			}
-			return jstr(verdictJSON(v)), nil
+			return c.JSON(verdictJSON(v))
 		})
 
-	reg("verify_ssti", "Verify SSTI", `Deterministic SSTI verification — sends a baseline request and a probe with a template-expression payload ({{7*7}}), then checks for the evaluated result in the response.
+	reg.Tool("verify_ssti", "Verify SSTI", `Deterministic SSTI verification — sends a baseline request and a probe with a template-expression payload ({{7*7}}), then checks for the evaluated result in the response.
 
 Returns confirmed when the probe response contains '49' where the baseline did not. Use before filing an SSTI report.`,
 		objSchema(map[string]any{
@@ -581,24 +569,24 @@ Returns confirmed when the probe response contains '49' where the baseline did n
 			"param":   sProp("The parameter name to inject into."),
 			"timeout": numProp("Timeout in seconds (default 15)."),
 		}, "url", "param"),
-		func(ctx sdk.Context, params map[string]any) (any, error) {
-			u := strings.TrimSpace(pStr(params, "url"))
-			param := strings.TrimSpace(pStr(params, "param"))
+		func(c Call) string {
+			u := strings.TrimSpace(c.Str("url"))
+			param := strings.TrimSpace(c.Str("param"))
 			if u == "" || param == "" {
-				return errJSON("url and param are required"), nil
+				return c.Fail("url and param are required")
 			}
 			marker := randMarker()
 			witness := marker + "49" + marker
 			b, p, err := httpPair(context.Background(), ex, u, func(x string) string {
 				return injectParam(x, param, marker+"{{7*7}}"+marker)
-			}, timeoutOf(params, 15))
+			}, timeoutOf(c.All(), 15))
 			if err != nil {
-				return jstr(map[string]any{"success": false, "error": "verify_ssti failed: " + err.Error()}), nil
+				return c.JSON(map[string]any{"success": false, "error": "verify_ssti failed: " + err.Error()})
 			}
-			return jstr(verdictJSON(SstiVerdict(witness, b, p))), nil
+			return c.JSON(verdictJSON(SstiVerdict(witness, b, p)))
 		})
 
-	reg("verify_path_traversal", "Verify Path Traversal", `Deterministic path-traversal verification — sends a baseline request and a probe with a traversal payload (../../../../etc/passwd), then checks the response for /etc/passwd content markers.
+	reg.Tool("verify_path_traversal", "Verify Path Traversal", `Deterministic path-traversal verification — sends a baseline request and a probe with a traversal payload (../../../../etc/passwd), then checks the response for /etc/passwd content markers.
 
 Returns confirmed when the probe response contains 'root:' or 'bin/' where the baseline did not. Use before filing a path-traversal report.`,
 		objSchema(map[string]any{
@@ -606,17 +594,17 @@ Returns confirmed when the probe response contains 'root:' or 'bin/' where the b
 			"param":   sProp("The parameter name to inject into."),
 			"timeout": numProp("Timeout in seconds (default 15)."),
 		}, "url", "param"),
-		func(ctx sdk.Context, params map[string]any) (any, error) {
-			u := strings.TrimSpace(pStr(params, "url"))
-			param := strings.TrimSpace(pStr(params, "param"))
+		func(c Call) string {
+			u := strings.TrimSpace(c.Str("url"))
+			param := strings.TrimSpace(c.Str("param"))
 			if u == "" || param == "" {
-				return errJSON("url and param are required"), nil
+				return c.Fail("url and param are required")
 			}
 			b, p, err := httpPair(context.Background(), ex, u, func(x string) string {
 				return replaceParamRegex(x, param, url.PathEscape("../../../../etc/passwd"))
-			}, timeoutOf(params, 15))
+			}, timeoutOf(c.All(), 15))
 			if err != nil {
-				return jstr(map[string]any{"success": false, "error": "verify_path_traversal failed: " + err.Error()}), nil
+				return c.JSON(map[string]any{"success": false, "error": "verify_path_traversal failed: " + err.Error()})
 			}
 			passwdRe := regexp.MustCompile(`root:.*:0:0:|daemon:|bin/(?:ba)?sh`)
 			rootRe := regexp.MustCompile(`root:.*:0:0:`)
@@ -628,10 +616,10 @@ Returns confirmed when the probe response contains 'root:' or 'bin/' where the b
 				v = verdictResult{Verdict: "rejected", Evidence: "No traversal content detected",
 					BaselineStatus: intPtr(b.Status), ProbeStatus: intPtr(p.Status)}
 			}
-			return jstr(verdictJSON(v)), nil
+			return c.JSON(verdictJSON(v))
 		})
 
-	reg("verify_timing", "Verify Timing", `Deterministic timing-based verification — sends a baseline request and a probe with a sleep-inducing payload, then compares response times.
+	reg.Tool("verify_timing", "Verify Timing", `Deterministic timing-based verification — sends a baseline request and a probe with a sleep-inducing payload, then compares response times.
 
 Returns confirmed when the probe takes materially longer than the baseline (default threshold 2s). Use for blind SQLi / command-injection timing checks.`,
 		objSchema(map[string]any{
@@ -640,21 +628,21 @@ Returns confirmed when the probe takes materially longer than the baseline (defa
 			"payload": sProp("The timing payload (default: a 5s sleep expression)."),
 			"timeout": numProp("Timeout in seconds (default 20)."),
 		}, "url", "param"),
-		func(ctx sdk.Context, params map[string]any) (any, error) {
-			u := strings.TrimSpace(pStr(params, "url"))
-			param := strings.TrimSpace(pStr(params, "param"))
-			payload := strings.TrimSpace(pStr(params, "payload"))
+		func(c Call) string {
+			u := strings.TrimSpace(c.Str("url"))
+			param := strings.TrimSpace(c.Str("param"))
+			payload := strings.TrimSpace(c.Str("payload"))
 			if payload == "" {
 				payload = "' OR SLEEP(5)-- -"
 			}
 			if u == "" || param == "" {
-				return errJSON("url and param are required"), nil
+				return c.Fail("url and param are required")
 			}
 			b, p, err := httpPair(context.Background(), ex, u, func(x string) string {
 				return replaceParamRegex(x, param, url.PathEscape(payload))
-			}, timeoutOf(params, 20))
+			}, timeoutOf(c.All(), 20))
 			if err != nil {
-				return jstr(map[string]any{"success": false, "error": "verify_timing failed: " + err.Error()}), nil
+				return c.JSON(map[string]any{"success": false, "error": "verify_timing failed: " + err.Error()})
 			}
 			delta := p.TimeMs - b.TimeMs
 			var v verdictResult
@@ -670,10 +658,10 @@ Returns confirmed when the probe takes materially longer than the baseline (defa
 					BaselineTimeMs: int64Ptr(b.TimeMs), ProbeTimeMs: int64Ptr(p.TimeMs),
 				}
 			}
-			return jstr(verdictJSON(v)), nil
+			return c.JSON(verdictJSON(v))
 		})
 
-	reg("diff_probe", "Diff Probe", `Send a baseline request and an injected request, then return a structured diff: status, length, reflected parameters, timing, and new cookies.
+	reg.Tool("diff_probe", "Diff Probe", `Send a baseline request and an injected request, then return a structured diff: status, length, reflected parameters, timing, and new cookies.
 
 Use this to test whether a parameter is injectable without guessing — the diff shows exactly what changed. The injected payload is appended to the named parameter.`,
 		objSchema(map[string]any{
@@ -682,20 +670,20 @@ Use this to test whether a parameter is injectable without guessing — the diff
 			"payload": sProp("The payload to inject (appended to the parameter value)."),
 			"timeout": numProp("Timeout in seconds (default 15)."),
 		}, "url", "param", "payload"),
-		func(ctx sdk.Context, params map[string]any) (any, error) {
-			u := strings.TrimSpace(pStr(params, "url"))
-			param := strings.TrimSpace(pStr(params, "param"))
-			payload := strings.TrimSpace(pStr(params, "payload"))
+		func(c Call) string {
+			u := strings.TrimSpace(c.Str("url"))
+			param := strings.TrimSpace(c.Str("param"))
+			payload := strings.TrimSpace(c.Str("payload"))
 			if u == "" || param == "" || payload == "" {
-				return errJSON("url, param, and payload are required"), nil
+				return c.Fail("url, param, and payload are required")
 			}
 			b, p, err := httpPair(context.Background(), ex, u, func(x string) string {
 				return replaceParamRegex(x, param, url.PathEscape(payload))
-			}, timeoutOf(params, 15))
+			}, timeoutOf(c.All(), 15))
 			if err != nil {
-				return jstr(map[string]any{"success": false, "error": "diff_probe failed: " + err.Error()}), nil
+				return c.JSON(map[string]any{"success": false, "error": "diff_probe failed: " + err.Error()})
 			}
-			return jstr(map[string]any{
+			return c.JSON(map[string]any{
 				"success":  true,
 				"baseline": respJSON(b), "probe": respJSON(p),
 				"diff": map[string]any{
@@ -704,7 +692,7 @@ Use this to test whether a parameter is injectable without guessing — the diff
 					"time_delta_ms":  p.TimeMs - b.TimeMs,
 					"reflected":      p.Length > b.Length,
 				},
-			}), nil
+			})
 		})
 }
 
@@ -746,8 +734,8 @@ func absInt(v int) int {
 
 var nmapPortRe = regexp.MustCompile(`(?s)<port\s+protocol="([^"]+)"\s+portid="(\d+)"[^>]*>.*?<state\s+state="([^"]+)"[^>]*/>.*?<service\s+name="([^"]*)"(?:[^>]*?product="([^"]*)")?(?:[^>]*?version="([^"]*)")?[^>]*/>`)
 
-func regScan(reg regFunc, ex Executor) {
-	reg("scan", "Scan", `Run a structured security scan — nmap port scan, nuclei template scan, or recon sweep — with parsed, deduplicated output.
+func regScan(reg registrar, ex Executor) {
+	reg.Tool("scan", "Scan", `Run a structured security scan — nmap port scan, nuclei template scan, or recon sweep — with parsed, deduplicated output.
 
 Unlike raw bash (which returns unstructured text), scan parses the tool's output into a structured result: open ports with services, or findings with severity/template/host. Use it for recon and vuln scanning instead of parsing nmap/nuclei output manually.
 
@@ -763,13 +751,13 @@ Modes:
 			"severity":  sProp("Nuclei severity filter (e.g. 'critical,high')."),
 			"timeout":   numProp("Timeout in seconds (default 300)."),
 		}, "mode", "target"),
-		func(ctx sdk.Context, params map[string]any) (any, error) {
-			mode := pStr(params, "mode")
-			target := strings.TrimSpace(pStr(params, "target"))
+		func(c Call) string {
+			mode := c.Str("mode")
+			target := strings.TrimSpace(c.Str("target"))
 			if target == "" {
-				return errJSON("target is required"), nil
+				return c.Fail("target is required")
 			}
-			timeoutS := int(pNum(params, "timeout", 300))
+			timeoutS := int(c.Num("timeout", 300))
 			if timeoutS < 30 {
 				timeoutS = 30
 			}
@@ -781,7 +769,7 @@ Modes:
 			}
 			switch mode {
 			case "nmap":
-				ports := strings.TrimSpace(pStr(params, "ports"))
+				ports := strings.TrimSpace(c.Str("ports"))
 				var portArgs []string
 				if ports == "" {
 					portArgs = []string{"--top-ports", "1000"}
@@ -792,7 +780,7 @@ Modes:
 				argv = append(argv, target)
 				res := run(argv, timeoutS)
 				if res.Code != 0 {
-					return jstr(map[string]any{"success": false, "error": "nmap failed: " + truncateRunes(res.Output, 500)}), nil
+					return c.JSON(map[string]any{"success": false, "error": "nmap failed: " + truncateRunes(res.Output, 500)})
 				}
 				type portRow struct {
 					Port     int    `json:"port"`
@@ -818,21 +806,21 @@ Modes:
 				if found == nil {
 					found = []portRow{}
 				}
-				return jstr(map[string]any{"success": true, "mode": "nmap", "target": target, "ports": found, "port_count": len(found)}), nil
+				return c.JSON(map[string]any{"success": true, "mode": "nmap", "target": target, "ports": found, "port_count": len(found)})
 			case "nuclei":
 				argv := []string{"nuclei", "-u", target, "-jsonl", "-silent"}
-				if t := pStr(params, "templates"); t != "" {
+				if t := c.Str("templates"); t != "" {
 					argv = append(argv, "-t", t)
 				}
-				if s := pStr(params, "severity"); s != "" {
+				if s := c.Str("severity"); s != "" {
 					argv = append(argv, "-s", s)
 				}
 				res := run(argv, timeoutS)
 				if res.Code != 0 && strings.TrimSpace(res.Output) == "" {
-					return jstr(map[string]any{"success": false, "error": "nuclei failed: " + truncateRunes(res.Output, 500)}), nil
+					return c.JSON(map[string]any{"success": false, "error": "nuclei failed: " + truncateRunes(res.Output, 500)})
 				}
 				findings := parseNucleiLines(res.Output, target)
-				return jstr(map[string]any{"success": true, "mode": "nuclei", "target": target, "findings": findings, "finding_count": len(findings)}), nil
+				return c.JSON(map[string]any{"success": true, "mode": "nuclei", "target": target, "findings": findings, "finding_count": len(findings)})
 			case "recon-sweep":
 				results := map[string]any{"target": target}
 				var steps []map[string]any
@@ -879,9 +867,9 @@ Modes:
 				results["steps"] = steps
 				results["success"] = true
 				results["mode"] = "recon-sweep"
-				return jstr(results), nil
+				return c.JSON(results)
 			}
-			return errJSON(fmt.Sprintf("Unknown mode '%s'", mode)), nil
+			return c.Fail(fmt.Sprintf("Unknown mode '%s'", mode))
 		})
 }
 
@@ -976,7 +964,7 @@ func firstStr(m map[string]any, keys ...string) string {
 
 // regExecTools wires the execution-surface tools. (thought, totp, and the
 // login stub live in regEgressEtc, mirroring the TS file layout.)
-func regExecTools(reg regFunc, ex Executor) {
+func regExecTools(reg registrar, ex Executor) {
 	regFetchURL(reg, ex)
 	regFinishScan(reg, ex)
 	regTerminalPython(reg, ex)

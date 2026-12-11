@@ -131,14 +131,6 @@ func Extension() *sdk.Extension {
 	return e
 }
 
-func sessionIDOf(ctx sdk.Context) string {
-	id, err := ctx.GetSessionID()
-	if err != nil {
-		return ""
-	}
-	return id
-}
-
 // --- activation / deactivation ----------------------------------------------
 
 func (z *zoroExt) toggle(ctx sdk.Context, args string) error {

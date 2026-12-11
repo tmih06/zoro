@@ -161,27 +161,32 @@ func equalStrings(a, b []string) bool {
 
 // --- handler capture ----------------------------------------------------------
 
-type handlerCapture struct{ tools map[string]sdk.ToolFunc }
+type handlerCapture struct {
+	handlers     map[string]Handler
+	scanHandlers map[string]ScanHandler
+}
 
-func captureHandlers(regFn func(reg regFunc)) *handlerCapture {
-	c := &handlerCapture{tools: map[string]sdk.ToolFunc{}}
-	regFn(func(name, label, desc string, schema sdk.Schema, fn sdk.ToolFunc) {
-		c.tools[name] = fn
-	})
+func (c *handlerCapture) Tool(name, label, desc string, schema sdk.Schema, h Handler) {
+	c.handlers[name] = h
+}
+
+func (c *handlerCapture) ScanTool(name, label, desc string, schema sdk.Schema, h ScanHandler) {
+	c.scanHandlers[name] = h
+}
+
+func captureHandlers(regFn func(reg registrar)) *handlerCapture {
+	c := &handlerCapture{handlers: map[string]Handler{}, scanHandlers: map[string]ScanHandler{}}
+	regFn(c)
 	return c
 }
 
 func callTool(t *testing.T, c *handlerCapture, name string, params map[string]any) map[string]any {
 	t.Helper()
-	fn := c.tools[name]
+	fn := c.handlers[name]
 	if fn == nil {
 		t.Fatalf("tool %s not registered", name)
 	}
-	out, err := fn(sdk.Context{}, params)
-	if err != nil {
-		t.Fatalf("%s error: %v", name, err)
-	}
-	s, _ := out.(string)
+	s := fn(&hostCall{params: params, caller: "test"})
 	var m map[string]any
 	if err := json.Unmarshal([]byte(s), &m); err != nil {
 		t.Fatalf("%s non-JSON output: %q (%v)", name, s, err)
@@ -197,7 +202,7 @@ func TestVerifySQLiVerdicts(t *testing.T) {
 		{url: "https://t/item?id=1", res: FetchResult{Status: 200, Body: "one row"}},
 		{url: "https://t/item?id=' OR '1'='1", res: FetchResult{Status: 200, Body: strings.Repeat("many rows of data here ", 5)}},
 	}
-	c := captureHandlers(func(r regFunc) { regVerifyTools(r, ex) })
+	c := captureHandlers(func(r registrar) { regVerifyTools(r, ex) })
 	m := callTool(t, c, "verify_sqli", map[string]any{"url": "https://t/item?id=1", "param": "id"})
 	if m["verdict"] != "confirmed" {
 		t.Fatalf("sqli verdict = %v (%v)", m["verdict"], m)
@@ -211,7 +216,7 @@ func TestVerifySQLiVerdicts(t *testing.T) {
 		{url: "https://t/item?id=1", res: FetchResult{Status: 200, Body: "same"}},
 		{url: "https://t/item?id=' OR '1'='1", res: FetchResult{Status: 200, Body: "same"}},
 	}
-	c2 := captureHandlers(func(r regFunc) { regVerifyTools(r, ex2) })
+	c2 := captureHandlers(func(r registrar) { regVerifyTools(r, ex2) })
 	m2 := callTool(t, c2, "verify_sqli", map[string]any{"url": "https://t/item?id=1", "param": "id"})
 	if m2["verdict"] != "rejected" {
 		t.Fatalf("sqli identical verdict = %v", m2["verdict"])
@@ -252,7 +257,7 @@ func TestVerifyTimingAndTraversal(t *testing.T) {
 		{url: "https://t/?id=1", res: FetchResult{Status: 200, Body: "x", TimeMs: 100}},
 		{url: "https://t/?id=%27%20OR%20SLEEP%285%29--%20-", res: FetchResult{Status: 200, Body: "x", TimeMs: 5100}},
 	}
-	c := captureHandlers(func(r regFunc) { regVerifyTools(r, ex) })
+	c := captureHandlers(func(r registrar) { regVerifyTools(r, ex) })
 	m := callTool(t, c, "verify_timing", map[string]any{"url": "https://t/?id=1", "param": "id"})
 	if m["verdict"] != "confirmed" {
 		t.Fatalf("timing verdict = %v (%v)", m["verdict"], m)
@@ -263,7 +268,7 @@ func TestVerifyTimingAndTraversal(t *testing.T) {
 		{url: "https://t/?f=readme", res: FetchResult{Status: 200, Body: "hi"}},
 		{url: "https://t/?f=..%2F..%2F..%2F..%2Fetc%2Fpasswd", res: FetchResult{Status: 200, Body: "root:x:0:0:root:/root:/bin/bash"}},
 	}
-	c2 := captureHandlers(func(r regFunc) { regVerifyTools(r, ex2) })
+	c2 := captureHandlers(func(r registrar) { regVerifyTools(r, ex2) })
 	m2 := callTool(t, c2, "verify_path_traversal", map[string]any{"url": "https://t/?f=readme", "param": "f"})
 	if m2["verdict"] != "confirmed" {
 		t.Fatalf("traversal verdict = %v (%v)", m2["verdict"], m2)
@@ -276,7 +281,7 @@ func TestDiffProbeShape(t *testing.T) {
 		{url: "https://t/?q=a", res: FetchResult{Status: 200, Body: "short"}},
 		{url: "https://t/?q=PAYLOAD", res: FetchResult{Status: 500, Body: "much longer response body"}},
 	}
-	c := captureHandlers(func(r regFunc) { regVerifyTools(r, ex) })
+	c := captureHandlers(func(r registrar) { regVerifyTools(r, ex) })
 	m := callTool(t, c, "diff_probe", map[string]any{"url": "https://t/?q=a", "param": "q", "payload": "PAYLOAD"})
 	diff, _ := m["diff"].(map[string]any)
 	if diff["status_changed"] != true || diff["reflected"] != true {
@@ -296,7 +301,7 @@ func TestScanNmapArgvAndParsing(t *testing.T) {
 		{argv: []string{"nmap", "-sV", "-sC", "-oX", "-", "--top-ports", "1000", "example.com"},
 			res: RunResult{Code: 0, Output: xml}},
 	}
-	c := captureHandlers(func(r regFunc) { regScan(r, ex) })
+	c := captureHandlers(func(r registrar) { regScan(r, ex) })
 	m := callTool(t, c, "scan", map[string]any{"mode": "nmap", "target": "example.com"})
 	if m["port_count"] != float64(1) {
 		t.Fatalf("scan = %v", m)
@@ -315,7 +320,7 @@ func TestScanNucleiParsing(t *testing.T) {
 	ex.runs = []scriptedRun{
 		{argv: []string{"nuclei", "-u", "https://t", "-jsonl", "-silent"}, res: RunResult{Code: 0, Output: out}},
 	}
-	c := captureHandlers(func(r regFunc) { regScan(r, ex) })
+	c := captureHandlers(func(r registrar) { regScan(r, ex) })
 	m := callTool(t, c, "scan", map[string]any{"mode": "nuclei", "target": "https://t"})
 	if m["finding_count"] != float64(2) {
 		t.Fatalf("nuclei findings = %v (%v)", m["finding_count"], m)
@@ -327,7 +332,7 @@ func TestFetchURLPolicy(t *testing.T) {
 	ex.fetches = []scriptedFetch{
 		{url: "https://example.com/redir", res: FetchResult{Status: 302, FinalURL: "https://example.com/redir"}},
 	}
-	c := captureHandlers(func(r regFunc) { regFetchURL(r, ex) })
+	c := captureHandlers(func(r registrar) { regFetchURL(r, ex) })
 	m := callTool(t, c, "fetch_url", map[string]any{"url": "https://example.com/redir"})
 	if m["success"] != false {
 		t.Fatalf("redirect should refuse: %v", m)

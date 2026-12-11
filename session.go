@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
 )
@@ -40,11 +41,18 @@ func hasActiveSession(root, key string) bool {
 }
 
 // attachedChildren memoizes child -> owner resolution for this process.
-var attachedChildren = map[string]SessionScope{}
+var attachedChildren = struct {
+	sync.RWMutex
+	m map[string]SessionScope
+}{m: map[string]SessionScope{}}
 
 // ResolveScope derives the session scope for a ctx.
 func ResolveScope(ctx sdk.Context) SessionScope {
-	cwd := ctx.Cwd()
+	return resolveScope(ctx.Cwd(), sessionFileOf(ctx), sessionIDOf(ctx))
+}
+
+// resolveScope is the pure core of ResolveScope (no host context).
+func resolveScope(cwd, file, id string) SessionScope {
 	if cwd == "" {
 		if wd, err := os.Getwd(); err == nil {
 			cwd = wd
@@ -54,18 +62,16 @@ func ResolveScope(ctx sdk.Context) SessionScope {
 	if resolved, err := filepath.EvalSymlinks(cwd); err == nil {
 		root = resolved
 	}
-	filePtr, _ := ctx.GetSessionFile()
-	file := ""
-	if filePtr != nil {
-		file = *filePtr
-	}
 	if file != "" {
 		transcript, err := filepath.Abs(file)
 		if err == nil {
 			childID := root + "\x00" + transcript
-			if sc, ok := attachedChildren[childID]; ok {
+			attachedChildren.RLock()
+			if sc, ok := attachedChildren.m[childID]; ok {
+				attachedChildren.RUnlock()
 				return sc
 			}
+			attachedChildren.RUnlock()
 			ownKey := sessionKeyFor(transcript)
 			if hasSessionDir(root, ownKey) {
 				return SessionScope{ProjectRoot: root, Key: ownKey, Store: NewStore(root, ownKey)}
@@ -80,7 +86,9 @@ func ResolveScope(ctx sdk.Context) SessionScope {
 				key := sessionKeyFor(parent)
 				if hasActiveSession(root, key) {
 					sc := SessionScope{ProjectRoot: root, Key: key, Child: true, Store: NewStore(root, key)}
-					attachedChildren[childID] = sc
+					attachedChildren.Lock()
+					attachedChildren.m[childID] = sc
+					attachedChildren.Unlock()
 					return sc
 				}
 				next := filepath.Dir(ancestor)
@@ -92,24 +100,55 @@ func ResolveScope(ctx sdk.Context) SessionScope {
 			return SessionScope{ProjectRoot: root, Key: ownKey, Store: NewStore(root, ownKey)}
 		}
 	}
-	if id, err := ctx.GetSessionID(); err == nil && id != "" {
+	if id != "" {
 		key := sessionKeyFor(id)
 		return SessionScope{ProjectRoot: root, Key: key, Store: NewStore(root, key)}
 	}
 	return SessionScope{ProjectRoot: root, Store: NewStore(root, "")}
 }
 
-// CallerAgent derives a stable agent identity from the calling session's
-// file path (TS callerAgent).
-func CallerAgent(ctx sdk.Context) string {
-	sc := ResolveScope(ctx)
-	_ = sc
+// boundScope is the one-resolution bundle entry points/handlers receive:
+// scope + session id + session file from a single ResolveScope call.
+type boundScope struct {
+	Scope       SessionScope
+	SessionID   string
+	SessionFile string
+}
+
+func bindScope(ctx sdk.Context) boundScope {
+	file := sessionFileOf(ctx)
+	id := sessionIDOf(ctx)
+	return boundScope{Scope: resolveScope(ctx.Cwd(), file, id), SessionID: id, SessionFile: file}
+}
+
+func sessionFileOf(ctx sdk.Context) string {
 	filePtr, _ := ctx.GetSessionFile()
-	if filePtr == nil || *filePtr == "" {
+	if filePtr == nil {
+		return ""
+	}
+	return *filePtr
+}
+
+func sessionIDOf(ctx sdk.Context) string {
+	id, err := ctx.GetSessionID()
+	if err != nil {
+		return ""
+	}
+	return id
+}
+
+// callerAgent derives a stable agent identity from a session file path.
+func callerAgent(file string) string {
+	if file == "" {
 		return "agent"
 	}
-	base := filepath.Base(strings.ReplaceAll(*filePtr, "\\", "/"))
+	base := filepath.Base(strings.ReplaceAll(file, "\\", "/"))
 	return strings.TrimSuffix(base, ".jsonl")
+}
+
+// CallerAgent derives a stable agent identity from the calling session.
+func CallerAgent(ctx sdk.Context) string {
+	return callerAgent(sessionFileOf(ctx))
 }
 
 // AgentDir resolves ompig-slim's agent directory (~/.pi/agent, honoring

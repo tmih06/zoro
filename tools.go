@@ -86,19 +86,6 @@ func errJSON(msg string) string {
 	return jstr(map[string]any{"success": false, "error": msg})
 }
 
-func noScan() string {
-	return jstr(map[string]any{"success": false, "error": "No active scan. Activate pentest mode first."})
-}
-
-func scanStore(ctx sdk.Context) (*Scan, bool) {
-	sc := ResolveScope(ctx)
-	bound, err := sc.Store.BoundScan()
-	if err != nil {
-		return nil, false
-	}
-	return bound, true
-}
-
 // --- schema builders --------------------------------------------------------
 
 func objSchema(props map[string]any, required ...string) sdk.Schema {
@@ -139,26 +126,24 @@ func falsePtr() *bool { b := false; return &b }
 
 // registerZoroTools registers the full 47-tool set, all default-inactive.
 func registerZoroTools(e *sdk.Extension, ex Executor) {
-	reg := func(name, label, desc string, schema sdk.Schema, fn sdk.ToolFunc) {
-		e.RegisterTool(sdk.ToolDefinition{
-			Name: name, Label: label, Description: desc, Parameters: schema,
-			DefaultActive: falsePtr(), Execute: fn,
-		})
-	}
-	regThink(reg)
-	regLoadSkill(reg)
-	regNotes(reg)
-	regCoverage(reg)
-	regThreatModel(reg)
-	regReportTools(reg)
-	regArtifactsPlanSignals(reg)
-	regExecTools(reg, ex)
-	regCandidates(reg)
-	regEgressEtc(reg)
+	registerAll(extRegistrar{e: e}, ex)
 }
 
-// ZoroToolNames is every tool this extension registers (order = TS registry
-// order, grouped as in tools.ts).
+// registerAll wires every tool through the registrar seam.
+func registerAll(r registrar, ex Executor) {
+	regThink(r)
+	regLoadSkill(r)
+	regNotes(r)
+	regCoverage(r)
+	regThreatModel(r)
+	regReportTools(r)
+	regArtifactsPlanSignals(r)
+	regExecTools(r, ex)
+	regCandidates(r)
+	regEgressEtc(r)
+}
+
+// ZoroToolNames lists every tool this extension registers, in registration order.
 var ZoroToolNames = []string{
 	"think", "load_skill",
 	"create_note", "list_notes", "get_note", "update_note", "delete_note",
@@ -169,50 +154,48 @@ var ZoroToolNames = []string{
 	"record_artifact", "list_artifacts",
 	"record_attack_hop", "get_attack_path",
 	"update_plan", "get_plan",
+	"record_signal", "list_signals", "ack_signal",
 	"fetch_url", "finish_scan",
-	"thought", "terminal", "python",
+	"terminal", "python",
 	"verify_sqli", "verify_ssti", "verify_path_traversal", "verify_timing", "diff_probe",
 	"scan",
 	"record_candidate", "submit_verdict",
-	"record_signal", "list_signals", "ack_signal",
 	"record_degradation", "list_degradation",
 	"register_egress", "list_egress",
-	"login_and_save_session", "totp",
+	"thought", "login_and_save_session", "totp",
 }
-
-type regFunc func(name, label, desc string, schema sdk.Schema, fn sdk.ToolFunc)
 
 // --- think / load_skill -----------------------------------------------------
 
-func regThink(reg regFunc) {
-	reg("think", "Think", `Record a private chain-of-thought note. No side effects, no new info.
+func regThink(reg registrar) {
+	reg.Tool("think", "Think", `Record a private chain-of-thought note. No side effects, no new info.
 
 Use think when you need a dedicated space to reason before acting — not as an output channel. It's particularly valuable for tool output analysis, policy-heavy environments (engagement scope, auth boundaries), sequential decision making where mistakes are costly, and multi-step exploit planning.
 
 Structure your thought to be useful: current state, what you've confirmed, your next planned actions, risk assessment. Don't use think to chat — use it to plan.`,
 		objSchema(map[string]any{"thought": sProp("The reasoning to record. Must be non-empty.")}, "thought"),
-		func(ctx sdk.Context, params map[string]any) (any, error) {
-			if strings.TrimSpace(pStr(params, "thought")) == "" {
-				return jstr(map[string]any{"success": false, "error": "Thought cannot be empty"}), nil
+		func(c Call) string {
+			if strings.TrimSpace(c.Str("thought")) == "" {
+				return c.JSON(map[string]any{"success": false, "error": "Thought cannot be empty"})
 			}
-			return jstr(map[string]any{"success": true, "message": "Thought recorded"}), nil
+			return c.JSON(map[string]any{"success": true, "message": "Thought recorded"})
 		})
 }
 
-func regLoadSkill(reg regFunc) {
-	reg("load_skill", "Load Skill", `Return the markdown body of one or more skills as reference material.
+func regLoadSkill(reg registrar) {
+	reg.Tool("load_skill", "Load Skill", `Return the markdown body of one or more skills as reference material.
 
 Use this when you need exact syntax / workflow / payload guidance right before acting on a technology that wasn't preloaded for your agent. The skill content lands inline as a tool result — no permanent prompt change, just in-conversation reference.
 
 For permanent skill assignment, name the skills in a specialist's task instructions when spawning it instead.`,
 		objSchema(map[string]any{"skills": strArrProp(`Skill names, e.g. ["xss", "sql_injection"]. Max 5.`)}, "skills"),
-		func(ctx sdk.Context, params map[string]any) (any, error) {
-			requested := pStrList(params, "skills")
+		func(c Call) string {
+			requested := c.StrList("skills")
 			if len(requested) == 0 {
-				return "load_skill: no skills requested.", nil
+				return "load_skill: no skills requested."
 			}
 			if len(requested) > 5 {
-				return "load_skill: too many skills requested (max 5).", nil
+				return "load_skill: too many skills requested (max 5)."
 			}
 			known := map[string]bool{}
 			var bare []string
@@ -234,12 +217,12 @@ For permanent skill assignment, name the skills in a specialist's task instructi
 			}
 			if len(missing) > 0 {
 				return fmt.Sprintf("load_skill: unknown skill(s): %s. Available: %s",
-					strings.Join(missing, ", "), strings.Join(bare, ", ")), nil
+					strings.Join(missing, ", "), strings.Join(bare, ", "))
 			}
 			if len(sections) == 0 {
-				return "load_skill: no content loaded for requested skills.", nil
+				return "load_skill: no content loaded for requested skills."
 			}
-			return strings.Join(sections, "\n\n---\n\n"), nil
+			return strings.Join(sections, "\n\n---\n\n")
 		})
 }
 
@@ -256,8 +239,8 @@ func noteJSON(n *Note, caller string) map[string]any {
 	return m
 }
 
-func regNotes(reg regFunc) {
-	reg("create_note", "Create Note", `Document an observation, finding, methodology step, or research note.
+func regNotes(reg registrar) {
+	reg.ScanTool("create_note", "Create Note", `Document an observation, finding, methodology step, or research note.
 
 Notes are visible to every agent in the same scan for the lifetime of the run. Each note records the agent that wrote it, so list_notes / get_note show the author (agent_name) and flag your own notes with by_you.
 
@@ -268,34 +251,26 @@ For actionable tasks, use todo instead — notes are for capturing information, 
 			"category": enumProp("general | findings | methodology | questions | assets", "general", "findings", "methodology", "questions", "assets"),
 			"tags":     strArrProp("Optional tags."),
 		}, "title", "content"),
-		func(ctx sdk.Context, params map[string]any) (any, error) {
-			st, ok := scanStore(ctx)
-			if !ok {
-				return noScan(), nil
-			}
+		func(c Call, st *Scan) string {
 			n, err := st.CreateNote(&Note{
-				Title: pStr(params, "title"), Content: pStr(params, "content"),
-				Category: pStr(params, "category"), Tags: pStrList(params, "tags"), Agent: CallerAgent(ctx),
+				Title: c.Str("title"), Content: c.Str("content"),
+				Category: c.Str("category"), Tags: c.StrList("tags"), Agent: c.Caller(),
 			})
 			if err != nil {
-				return errJSON(err.Error()), nil
+				return c.Fail(err.Error())
 			}
-			return jstr(map[string]any{"success": true, "note_id": n.ID}), nil
+			return c.JSON(map[string]any{"success": true, "note_id": n.ID})
 		})
 
-	reg("list_notes", "List Notes", `List notes in the scan scratchpad, newest last. Optional filters: category, and a free-text search over title/content/tags.`,
+	reg.ScanTool("list_notes", "List Notes", `List notes in the scan scratchpad, newest last. Optional filters: category, and a free-text search over title/content/tags.`,
 		objSchema(map[string]any{
 			"category": sProp("Filter by category."),
 			"search":   sProp("Free-text search over title, content, and tags."),
 		}),
-		func(ctx sdk.Context, params map[string]any) (any, error) {
-			st, ok := scanStore(ctx)
-			if !ok {
-				return noScan(), nil
-			}
-			caller := CallerAgent(ctx)
-			cat := strings.TrimSpace(pStr(params, "category"))
-			search := strings.ToLower(strings.TrimSpace(pStr(params, "search")))
+		func(c Call, st *Scan) string {
+			caller := c.Caller()
+			cat := strings.TrimSpace(c.Str("category"))
+			search := strings.ToLower(strings.TrimSpace(c.Str("search")))
 			var notes []map[string]any
 			for _, n := range st.ListNotes() {
 				if cat != "" && n.Category != cat {
@@ -312,54 +287,42 @@ For actionable tasks, use todo instead — notes are for capturing information, 
 			if notes == nil {
 				notes = []map[string]any{}
 			}
-			return jstr(map[string]any{"success": true, "count": len(notes), "notes": notes}), nil
+			return c.JSON(map[string]any{"success": true, "count": len(notes), "notes": notes})
 		})
 
-	reg("get_note", "Get Note", `Read one note in full by id.`,
+	reg.ScanTool("get_note", "Get Note", `Read one note in full by id.`,
 		objSchema(map[string]any{"note_id": sProp("Note id from create_note / list_notes.")}, "note_id"),
-		func(ctx sdk.Context, params map[string]any) (any, error) {
-			st, ok := scanStore(ctx)
-			if !ok {
-				return noScan(), nil
-			}
-			n := st.GetNote(pStr(params, "note_id"))
+		func(c Call, st *Scan) string {
+			n := st.GetNote(c.Str("note_id"))
 			if n == nil {
-				return errJSON(fmt.Sprintf("Note '%s' not found", pStr(params, "note_id"))), nil
+				return c.Fail(fmt.Sprintf("Note '%s' not found", c.Str("note_id")))
 			}
-			return jstr(map[string]any{"success": true, "note": noteJSON(n, CallerAgent(ctx))}), nil
+			return c.JSON(map[string]any{"success": true, "note": noteJSON(n, c.Caller())})
 		})
 
-	reg("update_note", "Update Note", `Revise an existing note (title, content, tags).`,
+	reg.ScanTool("update_note", "Update Note", `Revise an existing note (title, content, tags).`,
 		objSchema(map[string]any{
 			"note_id": sProp("Note id to revise."),
 			"title":   sProp("New title (optional)."),
 			"content": sProp("New body (optional)."),
 			"tags":    strArrProp("New tags (optional)."),
 		}, "note_id"),
-		func(ctx sdk.Context, params map[string]any) (any, error) {
-			st, ok := scanStore(ctx)
-			if !ok {
-				return noScan(), nil
-			}
-			n, err := st.UpdateNote(pStr(params, "note_id"), NotePatch{
-				Title: pStrOrNull(params, "title"), Content: pStrOrNull(params, "content"),
-				Tags: pStrList(params, "tags"),
+		func(c Call, st *Scan) string {
+			n, err := st.UpdateNote(c.Str("note_id"), NotePatch{
+				Title: c.StrOrNil("title"), Content: c.StrOrNil("content"),
+				Tags: c.StrList("tags"),
 			})
 			if err != nil {
-				return errJSON(err.Error()), nil
+				return c.Fail(err.Error())
 			}
-			return jstr(map[string]any{"success": true, "note_id": n.ID}), nil
+			return c.JSON(map[string]any{"success": true, "note_id": n.ID})
 		})
 
-	reg("delete_note", "Delete Note", `Delete a note by id.`,
+	reg.ScanTool("delete_note", "Delete Note", `Delete a note by id.`,
 		objSchema(map[string]any{"note_id": sProp("Note id to delete.")}, "note_id"),
-		func(ctx sdk.Context, params map[string]any) (any, error) {
-			st, ok := scanStore(ctx)
-			if !ok {
-				return noScan(), nil
-			}
-			st.DeleteNote(pStr(params, "note_id"))
-			return jstr(map[string]any{"success": true, "note_id": pStr(params, "note_id")}), nil
+		func(c Call, st *Scan) string {
+			st.DeleteNote(c.Str("note_id"))
+			return c.JSON(map[string]any{"success": true, "note_id": c.Str("note_id")})
 		})
 }
 
@@ -373,8 +336,8 @@ func coverageJSON(c *CoverageEntry) map[string]any {
 	}
 }
 
-func regCoverage(reg regFunc) {
-	reg("record_coverage", "Record Coverage", `Record that you reviewed a surface, and how that review closed.
+func regCoverage(reg registrar) {
+	reg.ScanTool("record_coverage", "Record Coverage", `Record that you reviewed a surface, and how that review closed.
 
 A scan that only reports findings cannot answer the question every client asks: what did you actually check? This tool captures that negative space. Record an entry whenever you finish assessing a surface for a risk — including (especially including) when you found nothing.
 
@@ -385,31 +348,27 @@ Coverage is not append-only bookkeeping: if this surface and risk already have a
 			"outcome":   enumProp("One of: "+strings.Join(coverageOutcomesList, ", "), coverageOutcomesList...),
 			"evidence":  sProp("Evidence — required for ruled_out / not_applicable / needs_follow_up."),
 		}, "surface", "risk_area", "outcome"),
-		func(ctx sdk.Context, params map[string]any) (any, error) {
-			st, ok := scanStore(ctx)
-			if !ok {
-				return noScan(), nil
-			}
-			c, err := st.RecordCoverage(CoverageInput{
-				Surface: pStr(params, "surface"), RiskArea: pStr(params, "risk_area"),
-				Outcome: pStr(params, "outcome"), Evidence: pStr(params, "evidence"),
-				Agent: CallerAgent(ctx),
+		func(c Call, st *Scan) string {
+			entry, err := st.RecordCoverage(CoverageInput{
+				Surface: c.Str("surface"), RiskArea: c.Str("risk_area"),
+				Outcome: c.Str("outcome"), Evidence: c.Str("evidence"),
+				Agent: c.Caller(),
 			})
 			if err != nil {
 				var conflict *CoverageConflictError
 				if errors.As(err, &conflict) {
-					return jstr(map[string]any{
+					return c.JSON(map[string]any{
 						"success":     false,
 						"error":       conflict.Error(),
 						"coverage_id": conflict.Existing.ID, "existing_outcome": conflict.Existing.Outcome,
-					}), nil
+					})
 				}
-				return errJSON(err.Error()), nil
+				return c.Fail(err.Error())
 			}
-			return jstr(map[string]any{"success": true, "coverage_id": c.ID}), nil
+			return c.JSON(map[string]any{"success": true, "coverage_id": entry.ID})
 		})
 
-	reg("update_coverage", "Update Coverage", `Change how an already-recorded surface closed.
+	reg.ScanTool("update_coverage", "Update Coverage", `Change how an already-recorded surface closed.
 
 The ledger is shared and mutable: when you resolve a surface another agent left open — or find that a closed one is not — move that entry with update_coverage instead of recording a second one for the same surface. The previous state is kept as history.`,
 		objSchema(map[string]any{
@@ -417,32 +376,24 @@ The ledger is shared and mutable: when you resolve a surface another agent left 
 			"outcome":     enumProp("New outcome.", coverageOutcomesList...),
 			"evidence":    sProp("What changed — required for ruled_out / not_applicable / needs_follow_up."),
 		}, "coverage_id", "outcome"),
-		func(ctx sdk.Context, params map[string]any) (any, error) {
-			st, ok := scanStore(ctx)
-			if !ok {
-				return noScan(), nil
-			}
-			updated, err := st.UpdateCoverage(pStr(params, "coverage_id"), pStr(params, "outcome"), pStr(params, "evidence"), CallerAgent(ctx))
+		func(c Call, st *Scan) string {
+			updated, err := st.UpdateCoverage(c.Str("coverage_id"), c.Str("outcome"), c.Str("evidence"), c.Caller())
 			if err != nil {
-				return errJSON(err.Error()), nil
+				return c.Fail(err.Error())
 			}
-			return jstr(map[string]any{"success": true, "coverage_id": updated.ID, "outcome": updated.Outcome}), nil
+			return c.JSON(map[string]any{"success": true, "coverage_id": updated.ID, "outcome": updated.Outcome})
 		})
 
-	reg("list_coverage", "List Coverage", `List coverage entries recorded so far in this scan.
+	reg.ScanTool("list_coverage", "List Coverage", `List coverage entries recorded so far in this scan.
 
 Returns each entry's id, surface, risk_area, outcome, evidence preview, and the agent that recorded it, plus outcome_counts across the whole scan. Filter on needs_follow_up before finishing the scan to see what is still open.`,
 		objSchema(map[string]any{
 			"outcome": enumProp("Optional outcome filter.", coverageOutcomesList...),
 			"surface": sProp("Optional case-insensitive substring filter on the surface name."),
 		}),
-		func(ctx sdk.Context, params map[string]any) (any, error) {
-			st, ok := scanStore(ctx)
-			if !ok {
-				return noScan(), nil
-			}
-			outcome := strings.TrimSpace(pStr(params, "outcome"))
-			surface := strings.ToLower(strings.TrimSpace(pStr(params, "surface")))
+		func(c Call, st *Scan) string {
+			outcome := strings.TrimSpace(c.Str("outcome"))
+			surface := strings.ToLower(strings.TrimSpace(c.Str("surface")))
 			all := st.ListCoverage()
 			counts := map[string]int{}
 			for _, c := range all {
@@ -468,66 +419,54 @@ Returns each entry's id, surface, risk_area, outcome, evidence preview, and the 
 			if entries == nil {
 				entries = []map[string]any{}
 			}
-			return jstr(map[string]any{"success": true, "count": len(entries), "outcome_counts": counts, "entries": entries}), nil
+			return c.JSON(map[string]any{"success": true, "count": len(entries), "outcome_counts": counts, "entries": entries})
 		})
 }
 
 // --- threat model -----------------------------------------------------------
 
-func regThreatModel(reg regFunc) {
-	reg("get_threat_model", "Get Threat Model", `Read the shared threat model for a target. Falls back to listing known models when none exists for the target.`,
+func regThreatModel(reg registrar) {
+	reg.ScanTool("get_threat_model", "Get Threat Model", `Read the shared threat model for a target. Falls back to listing known models when none exists for the target.`,
 		objSchema(map[string]any{"target": sProp("Host, URL, or repository path.")}, "target"),
-		func(ctx sdk.Context, params map[string]any) (any, error) {
-			st, ok := scanStore(ctx)
-			if !ok {
-				return noScan(), nil
-			}
-			target := strings.TrimSpace(pStr(params, "target"))
+		func(c Call, st *Scan) string {
+			target := strings.TrimSpace(c.Str("target"))
 			if m := st.GetThreatModel(target); m != nil {
-				return jstr(map[string]any{"success": true, "threat_model": m}), nil
+				return c.JSON(map[string]any{"success": true, "threat_model": m})
 			}
 			var models []ThreatModel
 			for _, m := range st.ListThreatModels() {
 				mm := m
 				models = append(models, mm)
 			}
-			return jstr(map[string]any{"success": true, "found": false, "known_models": models}), nil
+			return c.JSON(map[string]any{"success": true, "found": false, "known_models": models})
 		})
 
-	reg("save_threat_model", "Save Threat Model", `Save (replace) the shared threat model for a target.`,
+	reg.ScanTool("save_threat_model", "Save Threat Model", `Save (replace) the shared threat model for a target.`,
 		objSchema(map[string]any{
 			"target": sProp("Host, URL, or repository path the model describes."),
 			"model":  sProp("The threat model (markdown): assets, trust boundaries, actors, abuse paths."),
 		}, "target", "model"),
-		func(ctx sdk.Context, params map[string]any) (any, error) {
-			st, ok := scanStore(ctx)
-			if !ok {
-				return noScan(), nil
+		func(c Call, st *Scan) string {
+			target := strings.TrimSpace(c.Str("target"))
+			if err := st.SaveThreatModel(target, c.Str("model"), c.Caller()); err != nil {
+				return c.Fail(err.Error())
 			}
-			target := strings.TrimSpace(pStr(params, "target"))
-			if err := st.SaveThreatModel(target, pStr(params, "model"), CallerAgent(ctx)); err != nil {
-				return errJSON(err.Error()), nil
-			}
-			return jstr(map[string]any{"success": true, "target": target}), nil
+			return c.JSON(map[string]any{"success": true, "target": target})
 		})
 
-	reg("amend_threat_model", "Amend Threat Model", `Append an attributed correction to a target's threat model.
+	reg.ScanTool("amend_threat_model", "Amend Threat Model", `Append an attributed correction to a target's threat model.
 
 Use when your testing disproves the shared model — a boundary it calls trusted turns out to be attacker-reachable, a role it did not know about, a host or endpoint it never listed. The amendment is appended, not merged.`,
 		objSchema(map[string]any{
 			"target":   sProp("The same host, URL, or repository path the model describes."),
 			"addendum": sProp("The correction, in Markdown, with the endpoint/host/file/control that proves it."),
 		}, "target", "addendum"),
-		func(ctx sdk.Context, params map[string]any) (any, error) {
-			st, ok := scanStore(ctx)
-			if !ok {
-				return noScan(), nil
-			}
-			target := strings.TrimSpace(pStr(params, "target"))
-			count, err := st.AmendThreatModel(target, pStr(params, "addendum"), CallerAgent(ctx))
+		func(c Call, st *Scan) string {
+			target := strings.TrimSpace(c.Str("target"))
+			count, err := st.AmendThreatModel(target, c.Str("addendum"), c.Caller())
 			if err != nil {
-				return errJSON(err.Error()), nil
+				return c.Fail(err.Error())
 			}
-			return jstr(map[string]any{"success": true, "target": target, "amendment_count": count}), nil
+			return c.JSON(map[string]any{"success": true, "target": target, "amendment_count": count})
 		})
 }

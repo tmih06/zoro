@@ -8,8 +8,6 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
 )
 
 var cvssValid = map[string][]string{
@@ -321,8 +319,8 @@ func codeLocationsAny(locs []map[string]any) []any {
 	return out
 }
 
-func regReportTools(reg regFunc) {
-	reg("create_vulnerability_report", "Create Vulnerability Report", `File a confirmed vulnerability as a report.
+func regReportTools(reg registrar) {
+	reg.ScanTool("create_vulnerability_report", "Create Vulnerability Report", `File a confirmed vulnerability as a report.
 
 Call this only for a vulnerability you have actually proven — a working PoC, a concrete request/response, a demonstrated exploit path. Unverified suspicions belong in notes, not here.
 
@@ -351,11 +349,8 @@ If you get a duplicate_of response, do NOT retry — move on to other testing.`,
 			"fix_pr_body":       sProp("Optional PR body for the fix."),
 			"http_exchange_ids": strArrProp("Optional related exchange ids."),
 		}, "title", "description", "impact", "target", "technical_analysis", "poc_description", "poc_script_code", "remediation_steps", "evidence", "assumptions", "counterevidence", "confidence", "severity_change_conditions", "fix_effort", "cvss_breakdown"),
-		func(ctx sdk.Context, p map[string]any) (any, error) {
-			st, ok := scanStore(ctx)
-			if !ok {
-				return noScan(), nil
-			}
+		func(c Call, st *Scan) string {
+			p := c.All()
 			var errors []string
 			keys := make([]string, 0, len(requiredReportFields))
 			for k := range requiredReportFields {
@@ -383,12 +378,12 @@ If you get a duplicate_of response, do NOT retry — move on to other testing.`,
 			errors = append(errors, idErrs...)
 			errors = append(errors, claimConsistencyErrors(p, cwe)...)
 			if len(errors) > 0 {
-				return jstr(map[string]any{"success": false, "error": "Validation failed", "errors": errors}), nil
+				return c.JSON(map[string]any{"success": false, "error": "Validation failed", "errors": errors})
 			}
 			breakdown, _ := p["cvss_breakdown"].(map[string]any)
 			cvss, cvssErr := CvssBaseScore(ToCvssMetrics(breakdown))
 			if cvssErr != "" {
-				return jstr(map[string]any{"success": false, "error": "Validation failed", "errors": []string{cvssErr}}), nil
+				return c.JSON(map[string]any{"success": false, "error": "Validation failed", "errors": []string{cvssErr}})
 			}
 			title := pStr(p, "title")
 			target := pStr(p, "target")
@@ -396,17 +391,17 @@ If you get a duplicate_of response, do NOT retry — move on to other testing.`,
 				Endpoint: pStrOrNull(p, "endpoint"), Method: pStrOrNull(p, "method"), CWE: cwe,
 			})
 			if dup != nil {
-				return jstr(map[string]any{
+				return c.JSON(map[string]any{
 					"success":      false,
 					"error":        fmt.Sprintf("Potential duplicate of '%s' (id=%s) — do not re-report the same vulnerability", reportStr(dup, "title"), reportStr(dup, "id")),
 					"duplicate_of": reportStr(dup, "id"), "duplicate_title": reportStr(dup, "title"),
-				}), nil
+				})
 			}
 			if !st.EvidenceGrounded(pStr(p, "evidence")) {
-				return jstr(map[string]any{"success": false, "error": "evidence must contain a verbatim excerpt from a real tool output — quote the actual response, not a paraphrase"}), nil
+				return c.JSON(map[string]any{"success": false, "error": "evidence must contain a verbatim excerpt from a real tool output — quote the actual response, not a paraphrase"})
 			}
 			report := Report{
-				"findingClass": "dynamic", "agent": CallerAgent(ctx),
+				"findingClass": "dynamic", "agent": c.Caller(),
 				"createdAt": isoNow(), "updatedAt": isoNow(), "revisions": []any{},
 				"title": title, "description": pStr(p, "description"),
 				"severity": cvss.Severity, "impact": pStr(p, "impact"), "target": target,
@@ -427,15 +422,15 @@ If you get a duplicate_of response, do NOT retry — move on to other testing.`,
 			}
 			saved, err := st.AddReport("vuln", report)
 			if err != nil {
-				return errJSON(err.Error()), nil
+				return c.Fail(err.Error())
 			}
-			return jstr(map[string]any{
+			return c.JSON(map[string]any{
 				"success": true, "message": fmt.Sprintf("Vulnerability report '%s' created", title),
 				"report_id": saved["id"], "severity": cvss.Severity, "cvss_score": cvss.Score,
-			}), nil
+			})
 		})
 
-	reg("create_dependency_report", "Create Dependency Report", `File a known-CVE dependency / supply-chain finding.
+	reg.ScanTool("create_dependency_report", "Create Dependency Report", `File a known-CVE dependency / supply-chain finding.
 
 For vulnerable dependency versions pinned in a manifest or lockfile — the findings a scanner like trivy produces — that cannot be dynamically PoC'd. Never use this for a vulnerability you proved dynamically; that belongs in create_vulnerability_report.
 
@@ -458,11 +453,8 @@ Requires the advisory's published CVSS (advisory_cvss) plus a contextual CVSS br
 			"contextual_cvss_breakdown": cvssBreakdownSchema(),
 			"contextual_cvss_reasoning": sProp("What you observed in this codebase that justifies the contextual rating."),
 		}, "title", "description", "target", "cve", "package_name", "installed_version", "package_ecosystem", "impact", "remediation_steps", "assumptions", "advisory_cvss", "fix_effort", "manifest_path", "contextual_cvss_breakdown", "contextual_cvss_reasoning"),
-		func(ctx sdk.Context, p map[string]any) (any, error) {
-			st, ok := scanStore(ctx)
-			if !ok {
-				return noScan(), nil
-			}
+		func(c Call, st *Scan) string {
+			p := c.All()
 			var errors []string
 			for _, name := range []string{"title", "description", "target", "package_name", "installed_version", "package_ecosystem", "impact", "remediation_steps", "assumptions"} {
 				if strings.TrimSpace(pStr(p, name)) == "" {
@@ -501,20 +493,20 @@ Requires the advisory's published CVSS (advisory_cvss) plus a contextual CVSS br
 				errors = append(errors, "contextual_cvss_reasoning is required: state what you observed in this codebase that justifies the contextual rating")
 			}
 			if len(errors) > 0 {
-				return jstr(map[string]any{"success": false, "error": "Validation failed", "errors": errors}), nil
+				return c.JSON(map[string]any{"success": false, "error": "Validation failed", "errors": errors})
 			}
 			breakdown, _ := p["contextual_cvss_breakdown"].(map[string]any)
 			cvss, cvssErr := CvssBaseScore(ToCvssMetrics(breakdown))
 			if cvssErr != "" {
-				return jstr(map[string]any{"success": false, "error": "Validation failed", "errors": []string{cvssErr}}), nil
+				return c.JSON(map[string]any{"success": false, "error": "Validation failed", "errors": []string{cvssErr}})
 			}
 			title := pStr(p, "title")
 			if dup := st.DuplicateReport(title, pStr(p, "target"), nil); dup != nil {
-				return jstr(map[string]any{
+				return c.JSON(map[string]any{
 					"success":      false,
 					"error":        fmt.Sprintf("Potential duplicate (id=%s) — do not re-report the same dependency finding", reportStr(dup, "id")),
 					"duplicate_of": reportStr(dup, "id"),
-				}), nil
+				})
 			}
 			metadata := map[string]any{
 				"package_name":              strings.TrimSpace(pStr(p, "package_name")),
@@ -545,7 +537,7 @@ Requires the advisory's published CVSS (advisory_cvss) plus a contextual CVSS br
 				evidence += fmt.Sprintf("\n\n**Dependency chain:** `%s`", v)
 			}
 			report := Report{
-				"findingClass": "dependency_cve", "agent": CallerAgent(ctx),
+				"findingClass": "dependency_cve", "agent": c.Caller(),
 				"createdAt": isoNow(), "updatedAt": isoNow(), "revisions": []any{},
 				"title": title, "description": pStr(p, "description"),
 				"severity": cvss.Severity, "impact": pStr(p, "impact"), "target": pStr(p, "target"),
@@ -557,12 +549,12 @@ Requires the advisory's published CVSS (advisory_cvss) plus a contextual CVSS br
 			}
 			saved, err := st.AddReport("dep", report)
 			if err != nil {
-				return errJSON(err.Error()), nil
+				return c.Fail(err.Error())
 			}
-			return jstr(map[string]any{
+			return c.JSON(map[string]any{
 				"success": true, "message": fmt.Sprintf("Dependency finding '%s' created successfully", title),
 				"report_id": saved["id"], "severity": cvss.Severity, "cve": *cve,
-			}), nil
+			})
 		})
 
 	regUpdateReport(reg)
@@ -605,7 +597,7 @@ func anyListOrEmpty(in []string) []any {
 	return out
 }
 
-func regUpdateReport(reg regFunc) {
+func regUpdateReport(reg registrar) {
 	props := map[string]any{
 		"report_id":      sProp("The report id to revise."),
 		"update_reason":  sProp("Why this revision — what new evidence prompted it."),
@@ -619,23 +611,20 @@ func regUpdateReport(reg regFunc) {
 	for _, f := range updateTextFields {
 		props[f] = sProp("")
 	}
-	reg("update_vulnerability_report", "Update Vulnerability Report", `Revise a report you (or another agent on this scan) already filed.
+	reg.ScanTool("update_vulnerability_report", "Update Vulnerability Report", `Revise a report you (or another agent on this scan) already filed.
 
 This is not deduplication. Use it when new evidence changes the finding — a higher/lower severity, a corrected PoC, a refined fix. A finding keeps its class: a dynamic finding cannot gain dependency metadata, and a dependency finding never carries endpoint/method/PoC — file that proof as its own vulnerability report instead.`,
 		objSchema(props, "report_id", "update_reason"),
-		func(ctx sdk.Context, p map[string]any) (any, error) {
-			st, ok := scanStore(ctx)
-			if !ok {
-				return noScan(), nil
-			}
+		func(c Call, st *Scan) string {
+			p := c.All()
 			reportID := pStr(p, "report_id")
 			reason := strings.TrimSpace(pStr(p, "update_reason"))
 			if reason == "" {
-				return errJSON("update_reason is required"), nil
+				return c.Fail("update_reason is required")
 			}
 			report := st.GetReport(reportID)
 			if report == nil {
-				return jstr(map[string]any{"success": false, "error": fmt.Sprintf("Report with id '%s' not found", reportID), "report_id": reportID}), nil
+				return c.JSON(map[string]any{"success": false, "error": fmt.Sprintf("Report with id '%s' not found", reportID), "report_id": reportID})
 			}
 			var errors []string
 			changes := map[string]any{}
@@ -704,10 +693,10 @@ This is not deduplication. Use it when new evidence changes the finding — a hi
 				}
 			}
 			if len(errors) > 0 {
-				return jstr(map[string]any{"success": false, "error": "Validation failed", "errors": errors, "report_id": reportID}), nil
+				return c.JSON(map[string]any{"success": false, "error": "Validation failed", "errors": errors, "report_id": reportID})
 			}
 			if len(changes) == 0 {
-				return jstr(map[string]any{"success": false, "error": fmt.Sprintf("Report '%s' already says this - nothing in your update changes it", reportID), "report_id": reportID}), nil
+				return c.JSON(map[string]any{"success": false, "error": fmt.Sprintf("Report '%s' already says this - nothing in your update changes it", reportID), "report_id": reportID})
 			}
 			cls := findingClassOf(report)
 			foreign := dynamicOnlyUpdateFields
@@ -722,17 +711,17 @@ This is not deduplication. Use it when new evidence changes the finding — a hi
 			}
 			sort.Strings(offending)
 			if len(offending) > 0 {
-				return jstr(map[string]any{
+				return c.JSON(map[string]any{
 					"success":   false,
 					"error":     fmt.Sprintf("Report '%s' is a %s finding, so it cannot carry %s. File your proof as its own vulnerability report instead of writing it onto this one.", reportID, cls, strings.Join(offending, ", ")),
 					"report_id": reportID, "finding_class": cls, "rejected_fields": offending,
-				}), nil
+				})
 			}
 			if cls == "dependency_cve" {
 				if _, inChanges := changes["cvss_breakdown"]; inChanges {
 					reasoning, _ := changes["contextual_cvss_reasoning"].(string)
 					if strings.TrimSpace(reasoning) == "" {
-						return jstr(map[string]any{"success": false, "error": "contextual_cvss_reasoning is required: a dependency finding is re-rated with the cvss_breakdown observed in this codebase together with the reasoning a reader can check", "report_id": reportID}), nil
+						return c.JSON(map[string]any{"success": false, "error": "contextual_cvss_reasoning is required: a dependency finding is re-rated with the cvss_breakdown observed in this codebase together with the reasoning a reader can check", "report_id": reportID})
 					}
 					meta, _ := report["dependency_metadata"].(map[string]any)
 					if meta == nil {
@@ -759,32 +748,28 @@ This is not deduplication. Use it when new evidence changes the finding — a hi
 			sort.Strings(fields)
 			revs, _ := report["revisions"].([]any)
 			revs = append(revs, map[string]any{
-				"at": report["updatedAt"], "agent": CallerAgent(ctx),
+				"at": report["updatedAt"], "agent": c.Caller(),
 				"reason": reason, "fields": fields,
 			})
 			report["revisions"] = revs
 			if err := st.PutReport(report); err != nil {
-				return errJSON(err.Error()), nil
+				return c.Fail(err.Error())
 			}
-			return jstr(map[string]any{
+			return c.JSON(map[string]any{
 				"success": true, "action": "updated",
 				"message":   fmt.Sprintf("Report '%s' now carries your revision. Do not file it again.", reportID),
 				"report_id": reportID, "updated_fields": fields,
 				"severity": report["severity"], "cvss_score": report["cvss"],
-			}), nil
+			})
 		})
 }
 
-func regListGetReport(reg regFunc) {
-	reg("list_reports", "List Vulnerability Reports", `List the findings filed so far in this scan — compact rows, not full bodies.
+func regListGetReport(reg registrar) {
+	reg.ScanTool("list_reports", "List Vulnerability Reports", `List the findings filed so far in this scan — compact rows, not full bodies.
 
 Returns each report's id, title, severity, cvss, confidence, finding_class, cve/cwe, target, endpoint/method, fix_effort, agent, and timestamp.`,
 		objSchema(map[string]any{}),
-		func(ctx sdk.Context, params map[string]any) (any, error) {
-			st, ok := scanStore(ctx)
-			if !ok {
-				return noScan(), nil
-			}
+		func(c Call, st *Scan) string {
 			bySeverity := map[string]int{}
 			var rows []map[string]any
 			for _, r := range st.ListReports() {
@@ -807,28 +792,24 @@ Returns each report's id, title, severity, cvss, confidence, finding_class, cve/
 			if rows == nil {
 				rows = []map[string]any{}
 			}
-			return jstr(map[string]any{"success": true, "count": len(rows), "by_severity": bySeverity, "reports": rows}), nil
+			return c.JSON(map[string]any{"success": true, "count": len(rows), "by_severity": bySeverity, "reports": rows})
 		})
 
-	reg("get_report", "Get Report", `Read one filed finding in full by its id.
+	reg.ScanTool("get_report", "Get Report", `Read one filed finding in full by its id.
 
 Returns the complete report body — description, technical analysis, PoC, evidence, remediation, code locations, revision history. Use list_reports first to find the id.`,
 		objSchema(map[string]any{"report_id": sProp("Report id from list_reports.")}, "report_id"),
-		func(ctx sdk.Context, params map[string]any) (any, error) {
-			st, ok := scanStore(ctx)
-			if !ok {
-				return noScan(), nil
-			}
-			report := st.GetReport(pStr(params, "report_id"))
+		func(c Call, st *Scan) string {
+			report := st.GetReport(c.Str("report_id"))
 			if report == nil {
-				return errJSON(fmt.Sprintf("Report '%s' not found", pStr(params, "report_id"))), nil
+				return c.Fail(fmt.Sprintf("Report '%s' not found", c.Str("report_id")))
 			}
-			return jstr(map[string]any{"success": true, "report": report}), nil
+			return c.JSON(map[string]any{"success": true, "report": report})
 		})
 }
 
-func regDisprove(reg regFunc) {
-	reg("disprove_report", "Disprove Report", `Mark a filed vulnerability report as disproven or superseded — the lifecycle counterpart to create_vulnerability_report.
+func regDisprove(reg registrar) {
+	reg.ScanTool("disprove_report", "Disprove Report", `Mark a filed vulnerability report as disproven or superseded — the lifecycle counterpart to create_vulnerability_report.
 
 Use when a validator or follow-up testing shows a filed finding is NOT real (by-design behavior, attacker-supplied secret, mislabeled class, non-reproducible) or when a newer report replaces it. Disproven reports stay on file for audit but are excluded from the final report's findings count and flagged in the output.`,
 		objSchema(map[string]any{
@@ -837,49 +818,45 @@ Use when a validator or follow-up testing shows a filed finding is NOT real (by-
 			"reason":        sProp("Why this status — what disproof or replacement evidence showed."),
 			"superseded_by": sProp("Report id that replaces this one (for superseded)."),
 		}, "report_id", "status", "reason"),
-		func(ctx sdk.Context, params map[string]any) (any, error) {
-			st, ok := scanStore(ctx)
-			if !ok {
-				return noScan(), nil
-			}
-			reportID := pStr(params, "report_id")
-			status := strings.ToLower(strings.TrimSpace(pStr(params, "status")))
-			reason := strings.TrimSpace(pStr(params, "reason"))
+		func(c Call, st *Scan) string {
+			reportID := c.Str("report_id")
+			status := strings.ToLower(strings.TrimSpace(c.Str("status")))
+			reason := strings.TrimSpace(c.Str("reason"))
 			if status != "disproven" && status != "superseded" {
-				return errJSON(fmt.Sprintf("Invalid status '%s'. Must be one of: disproven, superseded", status)), nil
+				return c.Fail(fmt.Sprintf("Invalid status '%s'. Must be one of: disproven, superseded", status))
 			}
 			if reason == "" {
-				return errJSON("reason is required"), nil
+				return c.Fail("reason is required")
 			}
-			if status == "superseded" && pStrOrNull(params, "superseded_by") == nil {
-				return errJSON("superseded_by is required when status=superseded"), nil
+			if status == "superseded" && c.StrOrNil("superseded_by") == nil {
+				return c.Fail("superseded_by is required when status=superseded")
 			}
 			report := st.GetReport(reportID)
 			if report == nil {
-				return jstr(map[string]any{"success": false, "error": fmt.Sprintf("Report with id '%s' not found", reportID), "report_id": reportID}), nil
+				return c.JSON(map[string]any{"success": false, "error": fmt.Sprintf("Report with id '%s' not found", reportID), "report_id": reportID})
 			}
-			if sb := pStrOrNull(params, "superseded_by"); sb != nil && st.GetReport(*sb) == nil {
-				return errJSON(fmt.Sprintf("Superseding report '%s' not found", *sb)), nil
+			if sb := c.StrOrNil("superseded_by"); sb != nil && st.GetReport(*sb) == nil {
+				return c.Fail(fmt.Sprintf("Superseding report '%s' not found", *sb))
 			}
 			report["status"] = status
 			report["status_reason"] = reason
-			if sb := pStrOrNull(params, "superseded_by"); sb != nil {
+			if sb := c.StrOrNil("superseded_by"); sb != nil {
 				report["superseded_by"] = *sb
 			}
 			report["updatedAt"] = isoNow()
 			revs, _ := report["revisions"].([]any)
 			revs = append(revs, map[string]any{
-				"at": report["updatedAt"], "agent": CallerAgent(ctx),
+				"at": report["updatedAt"], "agent": c.Caller(),
 				"reason": fmt.Sprintf("status→%s: %s", status, reason),
 				"fields": []string{"status"},
 			})
 			report["revisions"] = revs
 			if err := st.PutReport(report); err != nil {
-				return errJSON(err.Error()), nil
+				return c.Fail(err.Error())
 			}
-			return jstr(map[string]any{
+			return c.JSON(map[string]any{
 				"success": true, "report_id": reportID, "status": status,
 				"message": fmt.Sprintf("Report '%s' marked %s.", reportID, status),
-			}), nil
+			})
 		})
 }
