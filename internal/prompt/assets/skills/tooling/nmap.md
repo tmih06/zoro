@@ -62,4 +62,4 @@ Failure recovery:
 - If scan stalls, tighten scope (`-p` or smaller `--top-ports`) and lower retries.
 - If scripts run too long, add `--script-timeout`.
 
-If uncertain, fetch the tool's upstream docs with `fetch_url` (site: nmap.org/book, query: nmap <flag>).
+If uncertain, fetch the tool's upstream docs with deferred `fetch_url` (site: nmap.org/book, query: nmap <flag>).

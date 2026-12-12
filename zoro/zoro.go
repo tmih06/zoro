@@ -6,11 +6,12 @@ package zoro
 // `/zoro` toggles pentest mode on/off. There is no Docker
 // routing layer: the whole engagement runs inside one zoro container image
 // (ompig-slim + this plugin + the pentest toolchain baked together), so
-// bash/terminal/python execute directly where the agent already lives. On
-// activation the pentest system prompt replaces the base prompt, the scan
-// toolset is activated, the pentest-red theme is applied, and the first
-// prompt after activation is captured as the scan target. Off (or session
-// shutdown) ends the scan; finish_scan keeps the mode on for discussion.
+// bash/terminal execute directly where the agent already lives. On
+// activation a compact pentest section is added to ompig-slim's prompt, the
+// zoro skill bundle is exposed, the pentest-red theme is applied, and the
+// first prompt after activation is captured as the scan target. Zoro tools
+// stay deferred behind codemode/tool_search. Off (or session shutdown) ends
+// the scan; finish_scan keeps the mode on for discussion.
 //
 // This file is the thin host adapter: activation state lives in mode.go;
 // this file performs host effects (theme, tools, status, notifications)
@@ -64,6 +65,21 @@ func Extension() *sdk.Extension {
 	e.OnSessionStart(func(ctx sdk.Context, _ map[string]any) (any, error) {
 		installAssets(session.BindScope(ctx))
 		return nil, nil
+	})
+
+	e.OnEvent(sdk.EventResourcesDiscover, func(ctx sdk.Context, _ map[string]any) (any, error) {
+		installAssets(session.BindScope(ctx))
+		agentDir := session.AgentDir()
+		result := map[string]any{}
+		skillPath := filepath.Join(agentDir, "skills", prompt.SkillName, "SKILL.md")
+		if _, err := os.Stat(skillPath); err == nil {
+			result["skillPaths"] = []string{skillPath}
+		}
+		themePath := filepath.Join(agentDir, "themes", "pentest-red.json")
+		if _, err := os.Stat(themePath); err == nil {
+			result["themePaths"] = []string{themePath}
+		}
+		return result, nil
 	})
 
 	e.OnEvent(sdk.EventBeforeAgentStart, func(ctx sdk.Context, data map[string]any) (any, error) {
@@ -149,7 +165,7 @@ func (z *zoroExt) deactivate(ctx sdk.Context, notifyUser bool) error {
 func (z *zoroExt) teardown(ctx sdk.Context, snap mode.ActivationSnapshot, notifyUser bool) {
 	executor.Default().CloseTerminals(snap.Scope.Store.StateRoot())
 	if snap.PreTools != nil {
-		ctx.SetActiveTools(snap.PreTools)
+		ctx.SetActiveTools(mode.WithoutZoroTools(snap.PreTools))
 	}
 	ctx.ClearStatus("zoro_mode")
 	snap.Scope.Store.EndScan()
@@ -167,8 +183,9 @@ func (z *zoroExt) beforeAgentStart(ctx sdk.Context, data map[string]any) (any, e
 		return nil, nil
 	}
 	z.refreshStatus(ctx, b)
+	injectPromptOverlay(data, dec.Prompt)
 	if !dec.ClaimStart {
-		return map[string]any{"systemPrompt": dec.Prompt}, nil
+		return nil, nil
 	}
 	if prior := b.Scope.Store.ResumableScan(); prior != nil {
 		_ = ctx.SetSessionName("pentest: " + params.TruncateRunes(prior.Target, 60))
@@ -177,7 +194,6 @@ func (z *zoroExt) beforeAgentStart(ctx sdk.Context, data map[string]any) (any, e
 			rel = r
 		}
 		return map[string]any{
-			"systemPrompt": dec.Prompt,
 			"message": map[string]any{
 				"customType": "zoro_scan_resume",
 				"content":    fmt.Sprintf("[scan] Resuming interrupted scan %s of %q (started %s). Prior artifacts are in %s — read notes/, coverage/, reports/ and threat-models/ there before re-running work.", prior.ScanID, prior.Target, prior.StartedAt, rel),
@@ -192,10 +208,31 @@ func (z *zoroExt) beforeAgentStart(ctx sdk.Context, data map[string]any) (any, e
 	if _, err := b.Scope.Store.BeginScan(target, "conversation", true); err != nil {
 		z.mode.AbortScanStart(b.Scope)
 		ctx.Notify("Could not start scan state: "+err.Error(), "error")
-		return map[string]any{"systemPrompt": dec.Prompt}, nil
+		return nil, nil
 	}
 	_ = ctx.SetSessionName("pentest: " + params.TruncateRunes(target, 60))
-	return map[string]any{"systemPrompt": dec.Prompt}, nil
+	return nil, nil
+}
+
+// injectPromptOverlay edits ompig-slim's prompt inputs instead of replacing
+// the whole rendered prompt. Mutation is enough: before_agent_start handlers
+// receive the normalized options object and may return nil after editing it.
+func injectPromptOverlay(data map[string]any, layer string) {
+	options, _ := data["systemPromptOptions"].(map[string]any)
+	if options == nil {
+		return
+	}
+	if sections, ok := options["sections"].(*sdk.SystemPromptSections); ok {
+		sections.Set("zoro", layer)
+	}
+	entry := prompt.SkillPromptEntry(session.AgentDir())
+	skills, _ := options["skills"].([]any)
+	for _, item := range skills {
+		if existing, _ := item.(map[string]any); existing != nil && existing["name"] == prompt.SkillName {
+			return
+		}
+	}
+	options["skills"] = append(skills, entry)
 }
 
 func (z *zoroExt) refreshStatus(ctx sdk.Context, b session.BoundScope) {
@@ -245,7 +282,8 @@ func installAssets(b session.BoundScope) {
 		return
 	}
 	agentDir := session.AgentDir()
-	// Specialist agents (only when absent — never clobber operator edits).
+	// Specialist agents are zoro-managed assets; refresh them so installations
+	// do not keep stale, tool-bloated frontmatter from older releases.
 	if entries, err := prompt.AgentsFS.ReadDir("assets/agents"); err == nil {
 		destDir := filepath.Join(agentDir, "agents")
 		_ = os.MkdirAll(destDir, 0o755)
@@ -253,24 +291,20 @@ func installAssets(b session.BoundScope) {
 			if e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {
 				continue
 			}
-			dest := filepath.Join(destDir, e.Name())
-			if _, err := os.Stat(dest); err == nil {
-				continue
-			}
 			data, err := prompt.AgentsFS.ReadFile("assets/agents/" + e.Name())
 			if err == nil {
-				_ = os.WriteFile(dest, data, 0o644)
+				_ = os.WriteFile(filepath.Join(destDir, e.Name()), data, 0o644)
 			}
 		}
 	}
+	// Native on-demand skill bundle.
+	_ = prompt.WriteSkillBundle(filepath.Join(agentDir, "skills", prompt.SkillName))
 	// Theme.
 	if len(prompt.ThemeBytes) > 0 {
 		destDir := filepath.Join(agentDir, "themes")
 		_ = os.MkdirAll(destDir, 0o755)
 		dest := filepath.Join(destDir, "pentest-red.json")
-		if _, err := os.Stat(dest); err != nil {
-			_ = os.WriteFile(dest, prompt.ThemeBytes, 0o644)
-		}
+		_ = os.WriteFile(dest, prompt.ThemeBytes, 0o644)
 	}
 	// Subagents on (only when the settings file does not exist yet).
 	settingsPath := filepath.Join(agentDir, "subagents.json")

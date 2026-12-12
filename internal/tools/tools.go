@@ -1,21 +1,19 @@
 package tools
 
-// Scan tools. All tools are registered
-// DefaultActive:false so they only exist for the model while pentest mode
-// is on (/zoro) or inside pentest-* subagents that name them.
+// Scan tools. Every zoro tool is deferred: callable through ompig-slim's
+// codemode/tool_search layer while pentest mode is on, but never declared
+// upfront to the model.
 
 import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 
 	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
 	"github.com/tmih06/zoro/internal/executor"
 	"github.com/tmih06/zoro/internal/mode"
 	"github.com/tmih06/zoro/internal/params"
-	"github.com/tmih06/zoro/internal/prompt"
 	"github.com/tmih06/zoro/internal/store"
 )
 
@@ -70,17 +68,13 @@ func boolProp(desc string) map[string]any {
 	return map[string]any{"type": "boolean", "description": desc}
 }
 
-func falsePtr() *bool { b := false; return &b }
-
-// Register wires the full 47-tool set into the extension, all default-inactive.
+// Register wires the deferred pentest tool set into the extension.
 func Register(e *sdk.Extension, ex executor.Executor) {
 	registerAll(extRegistrar{e: e}, ex)
 }
 
 // registerAll wires every tool through the registrar seam.
 func registerAll(r registrar, ex executor.Executor) {
-	regThink(r)
-	regLoadSkill(r)
 	regNotes(r)
 	regCoverage(r)
 	regThreatModel(r)
@@ -93,67 +87,6 @@ func registerAll(r registrar, ex executor.Executor) {
 
 // ZoroToolNames lists every tool this extension registers, in registration order.
 var ZoroToolNames = mode.ToolNames
-
-// --- think / load_skill -----------------------------------------------------
-
-func regThink(reg registrar) {
-	reg.Tool("think", "Think", `Record a private chain-of-thought note. No side effects, no new info.
-
-Use think when you need a dedicated space to reason before acting — not as an output channel. It's particularly valuable for tool output analysis, policy-heavy environments (engagement scope, auth boundaries), sequential decision making where mistakes are costly, and multi-step exploit planning.
-
-Structure your thought to be useful: current state, what you've confirmed, your next planned actions, risk assessment. Don't use think to chat — use it to plan.`,
-		objSchema(map[string]any{"thought": sProp("The reasoning to record. Must be non-empty.")}, "thought"),
-		func(c Call) string {
-			if strings.TrimSpace(c.Str("thought")) == "" {
-				return c.JSON(map[string]any{"success": false, "error": "Thought cannot be empty"})
-			}
-			return c.JSON(map[string]any{"success": true, "message": "Thought recorded"})
-		})
-}
-
-func regLoadSkill(reg registrar) {
-	reg.Tool("load_skill", "Load Skill", `Return the markdown body of one or more skills as reference material.
-
-Use this when you need exact syntax / workflow / payload guidance right before acting on a technology that wasn't preloaded for your agent. The skill content lands inline as a tool result — no permanent prompt change, just in-conversation reference.
-
-For permanent skill assignment, name the skills in a specialist's task instructions when spawning it instead.`,
-		objSchema(map[string]any{"skills": strArrProp(`Skill names, e.g. ["xss", "sql_injection"]. Max 5.`)}, "skills"),
-		func(c Call) string {
-			requested := c.StrList("skills")
-			if len(requested) == 0 {
-				return "load_skill: no skills requested."
-			}
-			if len(requested) > 5 {
-				return "load_skill: too many skills requested (max 5)."
-			}
-			known := map[string]bool{}
-			var bare []string
-			for _, s := range prompt.ListSkills() {
-				known[s.Name] = true
-				known[s.Category+"/"+s.Name] = true
-				bare = append(bare, s.Name)
-			}
-			sort.Strings(bare)
-			var sections, missing []string
-			for _, name := range requested {
-				if !known[name] {
-					missing = append(missing, name)
-					continue
-				}
-				if body, ok := prompt.LoadSkillBody(name); ok {
-					sections = append(sections, "## Skill: "+name+"\n\n"+body)
-				}
-			}
-			if len(missing) > 0 {
-				return fmt.Sprintf("load_skill: unknown skill(s): %s. Available: %s",
-					strings.Join(missing, ", "), strings.Join(bare, ", "))
-			}
-			if len(sections) == 0 {
-				return "load_skill: no content loaded for requested skills."
-			}
-			return strings.Join(sections, "\n\n---\n\n")
-		})
-}
 
 // --- notes ------------------------------------------------------------------
 

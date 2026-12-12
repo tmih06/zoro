@@ -321,9 +321,10 @@ jobs:
           import json
           d = json.load(open("/tmp/validate.json"))
           assert d["valid"], d
-          assert len(d["tools"]) == 47, d["tools"]
+          assert len(d["tools"]) == 42, d["tools"]
           assert d["commands"] == ["zoro"], d["commands"]
-          print("zoro plugin valid in image: 47 tools", d["commands"])
+          assert "resources_discover" in d["handlers"], d["handlers"]
+          print("zoro plugin valid in image: 42 deferred tools", d["commands"])
           PY
 
       - name: Commit bump, tag, push

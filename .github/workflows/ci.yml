@@ -75,7 +75,7 @@ jobs:
           echo "ompig-slim in image: $version"
           test "$version" = "${OMPIG_REF#v}"
 
-      - name: Baked plugin validates (47 tools, /zoro)
+      - name: Baked plugin validates (42 deferred tools, /zoro)
         run: |
           set -euo pipefail
           docker run --rm zoro:ci install /opt/zoro/zoro --validate-only --json > /tmp/validate.json
@@ -83,10 +83,10 @@ jobs:
           import json
           d = json.load(open("/tmp/validate.json"))
           assert d["valid"], d
-          assert len(d["tools"]) == 47, d["tools"]
+          assert len(d["tools"]) == 42, d["tools"]
           assert d["commands"] == ["zoro"], d["commands"]
-          assert "tool_call" in d["handlers"] and "before_agent_start" in d["handlers"], d["handlers"]
-          print("zoro plugin valid: 47 tools", d["commands"])
+          assert "tool_call" in d["handlers"] and "before_agent_start" in d["handlers"] and "resources_discover" in d["handlers"], d["handlers"]
+          print("zoro plugin valid: 42 deferred tools", d["commands"])
           PY
 
       - name: Toolchain sweep

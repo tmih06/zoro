@@ -63,4 +63,4 @@ Failure recovery:
 - If blocked by filtering/WAF, reduce `--threads` and test targeted `--tamper` chains.
 - If initial detection misses likely injection, increment `--level`/`--risk` gradually.
 
-If uncertain, fetch the tool's upstream docs with `fetch_url` (site: github.com/sqlmapproject/sqlmap/wiki/usage, query: sqlmap <flag>).
+If uncertain, fetch the tool's upstream docs with deferred `fetch_url` (site: github.com/sqlmapproject/sqlmap/wiki/usage, query: sqlmap <flag>).

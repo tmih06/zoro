@@ -292,7 +292,29 @@ func TestDiffProbeShape(t *testing.T) {
 	}
 }
 
-// --- scan / fetch / python ----------------------------------------------------
+// --- scan / fetch -------------------------------------------------------------
+
+func TestFetchURLPolicy(t *testing.T) {
+	ex := newScriptedExecutor()
+	ex.fetches = []scriptedFetch{
+		{url: "https://example.com/redir", res: executor.FetchResult{Status: 302, FinalURL: "https://example.com/redir"}},
+	}
+	c := captureHandlers(func(r registrar) { regFetchURL(r, ex) })
+	m := callTool(t, c, "fetch_url", map[string]any{"url": "https://example.com/redir"})
+	if m["success"] != false {
+		t.Fatalf("redirect should refuse: %v", m)
+	}
+	if len(ex.fetchReqs) != 1 || ex.fetchReqs[0].FollowRedirects {
+		t.Fatalf("fetch reqs = %+v", ex.fetchReqs)
+	}
+	if len(ex.fetchReqs[0].Headers) != 2 {
+		t.Fatalf("headers = %v", ex.fetchReqs[0].Headers)
+	}
+	m2 := callTool(t, c, "fetch_url", map[string]any{"url": "http://169.254.169.254/"})
+	if m2["success"] != false || len(ex.fetchReqs) != 1 {
+		t.Fatalf("metadata fetch = %v (reqs %d)", m2, len(ex.fetchReqs))
+	}
+}
 
 func TestScanNmapArgvAndParsing(t *testing.T) {
 	xml := `<?xml version="1.0"?><nmaprun><host><ports>` +
@@ -327,43 +349,6 @@ func TestScanNucleiParsing(t *testing.T) {
 	m := callTool(t, c, "scan", map[string]any{"mode": "nuclei", "target": "https://t"})
 	if m["finding_count"] != float64(2) {
 		t.Fatalf("nuclei findings = %v (%v)", m["finding_count"], m)
-	}
-}
-
-func TestFetchURLPolicy(t *testing.T) {
-	ex := newScriptedExecutor()
-	ex.fetches = []scriptedFetch{
-		{url: "https://example.com/redir", res: executor.FetchResult{Status: 302, FinalURL: "https://example.com/redir"}},
-	}
-	c := captureHandlers(func(r registrar) { regFetchURL(r, ex) })
-	m := callTool(t, c, "fetch_url", map[string]any{"url": "https://example.com/redir"})
-	if m["success"] != false {
-		t.Fatalf("redirect should refuse: %v", m)
-	}
-	if len(ex.fetchReqs) != 1 || ex.fetchReqs[0].FollowRedirects {
-		t.Fatalf("fetch reqs = %+v", ex.fetchReqs)
-	}
-	if len(ex.fetchReqs[0].Headers) != 2 {
-		t.Fatalf("headers = %v", ex.fetchReqs[0].Headers)
-	}
-	// SSRF blocked before fetch.
-	m2 := callTool(t, c, "fetch_url", map[string]any{"url": "http://169.254.169.254/"})
-	if m2["success"] != false || len(ex.fetchReqs) != 1 {
-		t.Fatalf("metadata fetch = %v (reqs %d)", m2, len(ex.fetchReqs))
-	}
-}
-
-func TestPythonRunWithScriptedExecutor(t *testing.T) {
-	// The python handler itself binds a scan via the host context; exercise
-	// its execution core (Run + executor.BoundOutput) through the seam instead.
-	ex := newScriptedExecutor()
-	ex.runs = []scriptedRun{
-		{argv: []string{"python3", "-c", "print(1+1)"}, res: executor.RunResult{Code: 0, Output: "2\n"}},
-	}
-	res := ex.Run(context.Background(), executor.RunRequest{Argv: []string{"python3", "-c", "print(1+1)"}, TimeoutS: 60})
-	text, saved := executor.BoundOutput(res.Output, res.TimedOut, 60, binarySaverForScan(nil))
-	if res.Code != 0 || text != "2\n" || saved != "" {
-		t.Fatalf("run = %+v text=%q saved=%q", res, text, saved)
 	}
 }
 
@@ -449,12 +434,9 @@ func TestSstiVerdict(t *testing.T) {
 }
 
 func TestBoundOutputWithEvidenceSaver(t *testing.T) {
-	text, saved := executor.BoundOutput("a\x00b", false, 60, binarySaverForScan(nil))
-	if saved != "" || !strings.Contains(text, "BINARY OUTPUT") {
-		t.Fatalf("disabled saver: %q %q", text, saved)
-	}
 	bound := boundForTest(t)
-	text, saved = executor.BoundOutput("x\x00y", false, 60, binarySaverForScan(bound))
+	saver := func(raw []byte) string { return bound.Evidence().CaptureBinary(string(raw)) }
+	text, saved := executor.BoundOutput("x\x00y", false, 60, saver)
 	if saved == "" {
 		t.Fatalf("enabled saver: text=%q saved empty", text)
 	}

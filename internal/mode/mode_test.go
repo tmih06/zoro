@@ -99,8 +99,14 @@ func TestModeGuardTable(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.Activate(b, "PROMPT", nil)
-	if blocked, _ := m.Guard(b, "read", nil); !blocked {
-		t.Fatal("active read must block")
+	if blocked, _ := m.Guard(b, "read", nil); blocked {
+		t.Fatal("active native read must pass")
+	}
+	if blocked, reason := m.Guard(b, "read", map[string]any{"path": "https://example.com/docs"}); !blocked || !strings.Contains(reason, "fetch_url") {
+		t.Fatalf("external read URL must route to fetch_url: %v %q", blocked, reason)
+	}
+	if blocked, reason := m.Guard(b, "read", map[string]any{"path": "http://169.254.169.254/latest/meta-data"}); !blocked || !strings.Contains(reason, "metadata/internal") {
+		t.Fatalf("metadata read URL must be blocked: %v %q", blocked, reason)
 	}
 	if blocked, _ := m.Guard(b, "Agent", map[string]any{"subagent_type": "general-purpose"}); !blocked {
 		t.Fatal("generic agent must block")
@@ -124,12 +130,14 @@ func TestModeGuardTable(t *testing.T) {
 
 func TestModeActiveToolSet(t *testing.T) {
 	m := NewMode()
-	got := m.ActiveToolSet([]string{"read", "bash", "todo", "edit"})
-	// bash+todo retained (orchestration), read/edit dropped, zoro appended.
-	if got[0] != "bash" || got[1] != "todo" {
-		t.Fatalf("head = %v", got[:2])
+	got := m.ActiveToolSet([]string{"read", "bash", "todo", "edit", "create_note"})
+	want := []string{"read", "bash", "todo", "edit", "codemode", "tool_search"}
+	if len(got) != len(want) {
+		t.Fatalf("got %v want %v", got, want)
 	}
-	if len(got) != 2+len(ToolNames) {
-		t.Fatalf("len = %d", len(got))
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got %v want %v", got, want)
+		}
 	}
 }

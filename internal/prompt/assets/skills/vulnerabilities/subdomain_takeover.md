@@ -135,7 +135,7 @@ TLS clues: certificate CN/SAN referencing provider default host instead of the c
 ## Severity
 
 - Score severity based on current claimability plus trusted-origin impact, not just a provider-branded error page
-- When evaluating severity, use `fetch_url` on the provider's docs/advisories for the exact provider/product to confirm whether it now enforces subdomain takeover prevention such as TXT/custom-domain ownership verification or reserved-hostname protections; if the docs can't be fetched, do not treat that absence as evidence that the provider prevents claiming
+- When evaluating severity, use deferred `fetch_url` on the provider's docs/advisories for the exact provider/product to confirm whether it now enforces subdomain takeover prevention such as TXT/custom-domain ownership verification or reserved-hostname protections; if the docs can't be fetched, do not treat that absence as evidence that the provider prevents claiming
 - If you have positively confirmed the provider currently prevents third-party claiming and you cannot bypass that control, treat the finding as low severity rather than a confirmed takeover — an unconfirmed provider control is not grounds for downgrading
 - Reserve high/critical severity for cases where you can claim the resource or strongly prove claimability and show meaningful impact such as OAuth redirect abuse, cookie scope abuse, CSP trust, email receipt, or NS delegation control. E.g. Elastic Beanstalk takeovers are still generally legitimate.
 

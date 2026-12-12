@@ -128,3 +128,24 @@ vector is honest. When your intuitive rating and the computed CVSS
 severity disagree, re-examine the metrics: usually one of
 `privileges_required`, `attack_complexity`, or the impact triad was set
 optimistically. Fix the metric, do not override the result.
+
+## The Four Questions
+
+Rate severity by answering these questions with evidence:
+
+1. **What does the attacker end up holding?** What can they now read, change,
+   or deny?
+2. **What did it take?** Privileges, user interaction, timing, or external
+   preconditions.
+3. **How far does it reach?** One component, one tenant, cross-tenant data,
+   or infrastructure.
+4. **What is it worth here?** The context-specific value of the affected
+   application and asset.
+
+**Floor rule:** if nobody ends up holding anything they should not, the
+finding should be dropped rather than rated Low.
+
+**Anti-refutation gate:** if the severity rationale contains the reason the
+attack does not matter ("only the victim sees it", "the attacker already has
+admin"), that is an argument for closing or downgrading the finding, not for
+rating it higher.

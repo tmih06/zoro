@@ -31,7 +31,7 @@ Thorough understanding before exploitation. Test every parameter, every endpoint
 - Understand the deployment model and infrastructure assumptions
 - Check all dependency versions and repository risks against CVE/misconfiguration data
 - For quick CVE lookups on a named product/version, use `searchsploit <product> <version>`
-  (local Exploit-DB index) before falling back to `fetch_url` against NVD/vendor advisories
+  (local Exploit-DB index) before falling back to deferred `fetch_url`/`web_search` against NVD/vendor advisories
 
 **Blackbox (no source)**
 - Exhaustive subdomain enumeration with multiple sources and tools

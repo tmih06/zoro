@@ -87,7 +87,7 @@ Failure recovery:
 - If headless fails with Chrome errors, drop `-hl`/`-sc` — the default image ships no Chrome; load the `agent_browser` skill when a real browser is genuinely required.
 - If output is noisy, tighten scope and add `-ef` filters.
 
-If uncertain, fetch the tool's upstream docs with `fetch_url` (site: docs.projectdiscovery.io, query: katana <flag> usage).
+If uncertain, fetch the tool's upstream docs with deferred `fetch_url` (site: docs.projectdiscovery.io, query: katana <flag> usage).
 
 Complementary crawlers / JS endpoint extractors in the sandbox:
 - `hakrawler -url https://target.tld` — lightweight alternate crawler that

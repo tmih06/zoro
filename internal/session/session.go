@@ -155,9 +155,15 @@ func CallerAgent(ctx sdk.Context) string {
 	return callerAgent(sessionFileOf(ctx))
 }
 
-// AgentDir resolves ompig-slim's agent directory (~/.pi/agent, honoring
-// PIG_HOME as the config-root override ompig-slim itself uses for staging).
+// AgentDir resolves ompig-slim's agent directory (~/.pi/agent), honoring the
+// same coding-agent override environment variables as ompig-slim and then
+// PIG_HOME as the config-root override used for staging.
 func AgentDir() string {
+	for _, key := range []string{"OMPIG_SLIM_CODING_AGENT_DIR", "PIG_CODING_AGENT_DIR", "PI_CODING_AGENT_DIR"} {
+		if dir := os.Getenv(key); dir != "" {
+			return expandHome(dir)
+		}
+	}
 	if home := os.Getenv("PIG_HOME"); home != "" {
 		expanded := expandHome(home)
 		return filepath.Join(expanded, "agent")

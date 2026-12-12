@@ -15,7 +15,7 @@ Tools fail constantly in real engagements: missing binaries, timeouts, WAF block
 | killed by timeout, no output | hang | bound with `timeout -k`, narrow scope, then fallback |
 | HTTP 429, `retry-after`, `x-ratelimit-*` | rate-limited | drop a timing profile, retry |
 | 403 on every request, CAPTCHA pages, connection resets after bursts | WAF-blocked | drop timing profile; if still blocked, switch tool family |
-| block persists across tools/payloads; other hosts still reachable | IP-blocked | `load_skill("proxies")` — rotate egress through validated proxies or Tor |
+| block persists across tools/payloads; other hosts still reachable | IP-blocked | read `references/tooling/proxies.md` — rotate egress through validated proxies or Tor |
 | empty results where hits expected | filtered/quiet | verify with a known-good probe before trusting the zero |
 
 ## Fallback Matrix

@@ -1,11 +1,10 @@
 package tools
 
 // Remaining shared-state tools: artifacts, attack path, plan, signals,
-// candidates/verdicts, degradation, egress, thought, totp, login stub.
+// candidates/verdicts, degradation, egress, and totp.
 
 import (
 	"errors"
-	"fmt"
 	"github.com/tmih06/zoro/internal/params"
 	"github.com/tmih06/zoro/internal/store"
 	"strings"
@@ -302,53 +301,6 @@ Egress endpoints are infrastructure, never targets: public hosts only — intern
 				})
 			}
 			return c.JSON(map[string]any{"success": true, "count": len(rows), "egress": rows})
-		})
-
-	reg.ScanTool("thought", "Thought", `Record a structured reasoning step — hypothesis, evidence, next action — so the scan's decision trail is auditable.
-
-Use this when you're about to make a non-trivial decision: which vuln class to test next, whether a finding is worth escalating, how to chain two primitives. The thought is persisted to the scan state and shows up in the final report's reasoning trace.`,
-		objSchema(map[string]any{
-			"hypothesis":  sProp("The hypothesis or decision being reasoned about."),
-			"evidence":    sProp("The evidence supporting or refuting it."),
-			"next_action": sProp("What you'll do next based on this reasoning."),
-		}, "hypothesis", "evidence", "next_action"),
-		func(c Call, st *store.Scan) string {
-			hypothesis := strings.TrimSpace(c.Str("hypothesis"))
-			evidence := strings.TrimSpace(c.Str("evidence"))
-			nextAction := strings.TrimSpace(c.Str("next_action"))
-			if hypothesis == "" || evidence == "" || nextAction == "" {
-				return c.Fail("hypothesis, evidence, and next_action are all required")
-			}
-			title := "Thought: " + params.TruncateRunes(hypothesis, 60)
-			n, err := st.CreateNote(&store.Note{
-				Category: "finding", Title: title,
-				Content: fmt.Sprintf("**Hypothesis:** %s\n\n**Evidence:** %s\n\n**Next action:** %s", hypothesis, evidence, nextAction),
-				Tags:    []string{"thought"}, Agent: c.Caller(),
-			})
-			if err != nil {
-				return c.Fail(err.Error())
-			}
-			return c.JSON(map[string]any{"success": true, "note_id": n.ID})
-		})
-
-	reg.Tool("login_and_save_session", "Login & Save Session", `Authenticate to the target and save the session state for reuse by downstream agents.
-
-UNSUPPORTED: this flow needs a headless browser (playwright), which the zoro image does not ship. The call always fails closed.
-
-Instead: drive the login with bash + curl inside the container, save the cookie jar under /tmp/zoro-scratch, and record it with record_artifact so downstream agents can reuse it.`,
-		objSchema(map[string]any{
-			"url": sProp("The login URL."), "username": sProp("Username or email."),
-			"password": sProp("Password."), "totp_secret": sProp("TOTP secret for MFA (optional)."),
-			"success_indicator": sProp("Text or URL pattern that confirms login succeeded (e.g. 'Dashboard', '/dashboard')."),
-		}, "url", "username", "password"),
-		func(c Call) string {
-			// Fail closed: no browser in the image, and
-			// scan tools must never execute scripts or network requests
-			// outside the container's own tooling.
-			return c.JSON(map[string]any{
-				"success": false,
-				"error":   "login_and_save_session requires a headless browser (playwright) absent from the zoro image; refusing host execution. Use bash + curl in the container, save the cookie jar in /tmp/zoro-scratch, and record it with record_artifact.",
-			})
 		})
 
 	reg.Tool("totp", "TOTP", `Generate a time-based one-time password (TOTP) from a base32 secret — for MFA-protected target logins.

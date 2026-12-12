@@ -3,10 +3,10 @@
 
 Usage: smoke.py <ompig-slim-binary> <zoro-extension-binary>
 
-Flow: /zoro activates pentest mode (pentest system prompt + scan tools
-offered), bash runs `id`, the egress guard blocks a metadata-IP curl, a
-findings note + open coverage gate finish_scan, a grounded vulnerability
-report is filed, coverage closes, finish_scan writes final-report.json.
+Flow: /zoro activates pentest mode (compact overlay + native ompig-slim
+tools offered, zoro tools deferred), bash runs `id`, the egress guard blocks
+a metadata-IP curl, codemode reaches deferred scan-state/reporting tools,
+finish_scan gates open coverage, and the final report is written.
 """
 import http.server
 import json
@@ -21,11 +21,25 @@ import threading
 import time
 
 
+def registered_zoro_tools():
+    mode_go = pathlib.Path(__file__).resolve().parents[1] / "internal" / "mode" / "mode.go"
+    match = re.search(r"var ToolNames = \[\]string\{(.*?)\n\}", mode_go.read_text(), re.S)
+    if not match:
+        raise RuntimeError("could not parse mode.ToolNames")
+    return set(re.findall(r'"([^"]+)"', match.group(1)))
+
+
+ZORO_TOOLS = registered_zoro_tools()
+
+
 class ModelServer(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     stage = 0
     failure = ""
     uid_line = ""
+    prompt_chars = 0
+    offered_count = 0
+    zoro_direct_count = -1
     lock = threading.Lock()
 
     def log_message(self, *_):
@@ -44,11 +58,21 @@ class ModelServer(http.server.BaseHTTPRequestHandler):
             stage = type(self).stage
             type(self).stage += 1
         if stage == 0:
+            type(self).prompt_chars = len(system_text)
+            type(self).offered_count = len(offered)
+            type(self).zoro_direct_count = len(offered & ZORO_TOOLS)
             if "YOU ARE THE ROOT AGENT" not in system_text:
-                type(self).failure = "pentest system prompt not installed by /zoro"
-            for tool in ("create_note", "record_coverage", "finish_scan", "Agent"):
+                type(self).failure = "pentest prompt overlay not installed by /zoro"
+            if "coding agent running in ompig-slim" not in system_text:
+                type(self).failure = "ompig-slim base prompt was replaced instead of overlaid"
+            if "zoro-pentest" not in system_text:
+                type(self).failure = "zoro-pentest native skill missing from prompt"
+            for tool in ("read", "bash", "codemode", "tool_search"):
                 if tool not in offered:
-                    type(self).failure = f"tool {tool} not offered after /zoro: {sorted(offered)[:20]}"
+                    type(self).failure = f"native tool {tool} not offered after /zoro: {sorted(offered)[:20]}"
+            zoro_direct = sorted(offered & ZORO_TOOLS)
+            if zoro_direct:
+                type(self).failure = f"deferred zoro tools directly declared: {zoro_direct}"
             delta, reason = self.tool("bash", {"command": "id"})
         elif stage == 1:
             m = re.search(r"uid=\d+\([^)]*\) gid=\d+\([^)]*\)", last)
@@ -59,22 +83,35 @@ class ModelServer(http.server.BaseHTTPRequestHandler):
         elif stage == 2:
             if "out-of-scope" not in last:
                 type(self).failure = f"egress guard did not block metadata IP: {last[:300]}"
-            delta, reason = self.tool("create_note", {
+            delta, reason = self.tool("tool_search", {"query": "create_note", "limit": 1})
+        elif stage == 3:
+            if "Loaded" not in last or "create_note" not in last:
+                type(self).failure = f"tool_search did not load create_note: {last[:400]}"
+            if "create_note" not in offered:
+                type(self).failure = f"create_note not declared after tool_search: {sorted(offered)}"
+            note_args = json.dumps({
                 "title": "Remote shell proof on login",
                 "content": f"Command execution proof: {type(self).uid_line} — shell obtained on target.",
                 "category": "findings",
             })
-        elif stage == 3:
-            delta, reason = self.tool("record_coverage", {
+            delta, reason = self.tool("create_note", json.loads(note_args))
+        elif stage == 4:
+            if "note_id" not in last:
+                type(self).failure = f"loaded create_note failed: {last[:400]}"
+            coverage_args = json.dumps({
                 "surface": "/login", "risk_area": "auth", "outcome": "needs_follow_up",
                 "evidence": "shell proof filed as note, report pending",
             })
-        elif stage == 4:
-            delta, reason = self.tool("finish_scan", {"executive_summary": "premature close attempt"})
+            delta, reason = self.codemode(f"return await tools.record_coverage({coverage_args});")
         elif stage == 5:
+            if "coverage_id" not in last:
+                type(self).failure = f"codemode record_coverage failed: {last[:400]}"
+            finish_args = json.dumps({"executive_summary": "premature close attempt"})
+            delta, reason = self.codemode(f"return await tools.finish_scan({finish_args});")
+        elif stage == 6:
             if "Scan cannot finish" not in last:
                 type(self).failure = f"finish_scan gate did not reject: {last[:400]}"
-            delta, reason = self.tool("create_vulnerability_report", {
+            report_args = json.dumps({
                 "title": "Remote shell proof on login",
                 "description": "Login endpoint yields command execution.",
                 "impact": "Attacker gains shell; credentials and tokens extractable.",
@@ -97,16 +134,19 @@ class ModelServer(http.server.BaseHTTPRequestHandler):
                     "integrity": "N", "availability": "N",
                 },
             })
-        elif stage == 6:
+            delta, reason = self.codemode(f"return await tools.create_vulnerability_report({report_args});")
+        elif stage == 7:
             if "created" not in last and "report_id" not in last:
                 type(self).failure = f"report filing failed: {last[:400]}"
             cov_ids = re.findall(r'"coverage_id"\s*:\s*"([^"]+)"', "\n".join(str(m.get("content", "")) for m in tool_results))
             cov_id = cov_ids[-1] if cov_ids else "unknown"
-            delta, reason = self.tool("update_coverage", {
+            coverage_update = json.dumps({
                 "coverage_id": cov_id, "outcome": "no_issue_found", "evidence": "auth tested; shell finding reported",
             })
-        elif stage == 7:
-            delta, reason = self.tool("finish_scan", {"executive_summary": "Smoke scan complete."})
+            delta, reason = self.codemode(f"return await tools.update_coverage({coverage_update});")
+        elif stage == 8:
+            finish_args = json.dumps({"executive_summary": "Smoke scan complete."})
+            delta, reason = self.codemode(f"return await tools.finish_scan({finish_args});")
         else:
             if "Scan finished" not in last:
                 type(self).failure = f"finish_scan did not succeed: {last[:400]}"
@@ -129,6 +169,9 @@ class ModelServer(http.server.BaseHTTPRequestHandler):
             {"index": 0, "id": f"call_{name}_{type(self).stage}", "type": "function",
              "function": {"name": name, "arguments": json.dumps(args)}}
         ]}, "tool_calls"
+
+    def codemode(self, code):
+        return self.tool("codemode", {"code": code})
 
 
 def main():
@@ -193,6 +236,10 @@ def main():
 
             send({"type": "get_extensions", "id": "smoke-ext"})
             wait_for(lambda l: "get_extensions" in l and "zoro" in l, 60, "get_extensions with zoro")
+            send({"type": "get_commands", "id": "smoke-commands"})
+            command_lines = wait_for(lambda l: "get_commands" in l, 60, "get_commands")
+            if "skill:zoro-pentest" not in "".join(command_lines):
+                raise RuntimeError("resources_discover did not contribute zoro-pentest as a native skill: " + "".join(command_lines)[-2000:])
 
             send({"type": "prompt", "id": "smoke-zoro", "message": "/zoro target.example"})
             # Activation may auto-send the target (stage 0). If the model has
@@ -205,9 +252,9 @@ def main():
                 send({"type": "prompt", "id": "smoke-target", "message": "target.example, standard depth"})
 
             deadline = time.time() + 150
-            while time.time() < deadline and ModelServer.stage < 9:
+            while time.time() < deadline and ModelServer.stage < 10:
                 time.sleep(0.25)
-            if ModelServer.stage < 9:
+            if ModelServer.stage < 10:
                 raise TimeoutError(f"model stages incomplete: stage={ModelServer.stage} failure={ModelServer.failure}")
 
             ok = not ModelServer.failure
@@ -227,7 +274,12 @@ def main():
                     print("SMOKE FAIL final-report.sarif missing", file=sys.stderr)
             if not ok:
                 raise SystemExit(1)
-            print("zoro smoke: /zoro activation, prompt+tools, egress guard, finish gate, report filing, final report: OK")
+            print(
+                "zoro smoke: /zoro overlay, native tool retention, tool_search/codemode deferred access, "
+                "egress guard, finish gate, report filing, final report: OK "
+                f"(system_prompt={ModelServer.prompt_chars} chars, direct_tools={ModelServer.offered_count}, "
+                f"zoro_direct={ModelServer.zoro_direct_count})"
+            )
         finally:
             if proc is not None:
                 try:
