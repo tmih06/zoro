@@ -33,9 +33,9 @@ The remastered extension follows ompig-slim's tool-selection model instead of sh
 - **0 zoro tools are directly declared** when `/zoro` activates. The previous design exposed 47 zoro tools at once.
 - Zoro tools are registered in a deferred `zoro` namespace. They remain callable through `codemode` (`await tools.create_note({ ... })`) and discoverable through `tool_search` when a model wants a narrow direct loadout.
 - Native `read`, `bash`, `grep`, `find`, `edit`, `write`, `web_search`, `todo`, and `codemode` remain active. Zoro no longer disables them or duplicates them.
-- Measured first-turn system prompt fell from **102,333 chars to 13,495 chars**; the zoro overlay itself is ~4 KB because methodology moved behind the skill index.
+- Measured first-turn system prompt fell from **102,333 chars to 13,974 chars**; the zoro overlay itself is ~4 KB because methodology moved behind the skill index.
 - Measured declared tools fell from **52 to 16**, and all 16 are native/orchestration tools; zoro-specific direct declarations fell from 47 to 0.
-- Specialist agents declare only 8 native tools; the previous definitions carried up to 31 tools per child agent.
+- Specialist agents declare 7 native tools plus at most 10 role-specific `ext:zoro/...` tools; the previous definitions carried up to 31 tools per child agent. They are invoked through ompig-slim `SubagentWorkflow` because the direct `Agent` schema only exposes generic roles.
 - Methodology is still embedded and complete, but it is installed as one native `zoro-pentest` skill with per-topic references loaded just-in-time.
 
 The trade-off is intentional: the model uses one extra `codemode` hop for scan-state tools, while ordinary coding/research work stays on ompig-slim's cheaper native paths and the prompt stays small.
@@ -94,7 +94,7 @@ Removed duplicates/dead weight: `think`, `thought`, `load_skill`, `python`, and 
 
 ## Agents
 
-Native ompig-slim subagent types, spawned through `Agent` with `subagent_type`, all sharing the scan-state store:
+Native ompig-slim subagent types, spawned through `SubagentWorkflow` with `agentType`, all sharing the scan-state store. The direct `Agent` tool is intentionally not the specialist path because ompig-slim exposes only generic role-based agents through it:
 
 | Agent | Role |
 | --- | --- |
@@ -105,7 +105,15 @@ Native ompig-slim subagent types, spawned through `Agent` with `subagent_type`, 
 | `pentest-pivot` | Lateral movement / internal-network pivoting |
 | `pentest-reporter` | Files reports, including inline fixes for white-box findings |
 
-Each agent declares only `[bash, read, grep, find, web_search, todo, codemode, tool_search]`; deferred zoro tools do not become large child-agent schemas. Agent bodies teach the exact `codemode` usage for scan-state tools and point to only the relevant methodology reference.
+Minimal specialist invocation:
+
+```js
+SubagentWorkflow({
+  script: "export const meta={name:'recon',description:'Map attack surface'}; return await agent('Recon target.example', {label:'recon', agentType:'pentest-recon'});"
+})
+```
+
+Each agent declares `[bash, read, grep, find, web_search, todo, codemode]` plus explicit `ext:zoro/<tool>` selectors for only the zoro tools its role needs. The selector boundary matters: ompig-slim child sessions would otherwise inherit and declare every extension tool. Current specialist loadouts are 12-17 tools total instead of up to 31. Agent bodies call the selected tools directly and point to only the relevant methodology reference.
 
 ## Skills
 
@@ -138,7 +146,7 @@ scans/<scanId>/
 
 ## Guardrails
 
-Pentest mode still blocks zoro tools while inactive, non-`pentest-*` subagents while active, destructive shell commands, out-of-scope egress, and the unsafe native `read` URL branch. Unlike the old design, it does **not** block native ompig-slim file/search/edit/web tools generally; zoro is an overlay over the host harness, not a replacement for it.
+Pentest mode still blocks zoro tools while inactive, destructive shell commands, out-of-scope egress, and the unsafe native `read` URL branch. Unlike the old design, it does **not** block native ompig-slim file/search/edit/web tools generally; zoro is an overlay over the host harness, not a replacement for it.
 
 ## Layout
 

@@ -11,7 +11,7 @@ import (
 
 func TestPromptBuildAndSkills(t *testing.T) {
 	p := BuildSystemPrompt(PromptOptions{})
-	for _, want := range []string{"YOU ARE THE ROOT AGENT", "AUTHORIZED TARGETS:", "operator names the target", "deferred `zoro` tool namespace", "zoro-pentest"} {
+	for _, want := range []string{"YOU ARE THE ROOT AGENT", "AUTHORIZED TARGETS:", "operator names the target", "deferred `zoro` tool namespace", "SubagentWorkflow", "agentType:'pentest-recon'", "zoro-pentest"} {
 		if !strings.Contains(p, want) {
 			t.Errorf("prompt missing %q", want)
 		}
@@ -32,7 +32,7 @@ func TestPromptBuildAndSkills(t *testing.T) {
 	}
 }
 
-func TestSpecialistAgentsStayOnNativeTools(t *testing.T) {
+func TestSpecialistAgentsSelectOnlyNeededZoroTools(t *testing.T) {
 	entries, err := AgentsFS.ReadDir("assets/agents")
 	if err != nil {
 		t.Fatal(err)
@@ -47,19 +47,29 @@ func TestSpecialistAgentsStayOnNativeTools(t *testing.T) {
 			t.Fatal(err)
 		}
 		text := string(data)
-		for name := range zoroNames {
-			start := strings.Index(text, "tools: [")
-			end := strings.Index(text, "]\n---")
-			if start < 0 || end < 0 {
-				t.Fatalf("%s missing tools frontmatter", entry.Name())
+		start := strings.Index(text, "tools: [")
+		end := strings.Index(text, "]\n---")
+		if start < 0 || end < 0 {
+			t.Fatalf("%s missing tools frontmatter", entry.Name())
+		}
+		selected := 0
+		for _, raw := range strings.Split(text[start+len("tools: ["):end], ",") {
+			tool := strings.TrimSpace(raw)
+			if zoroNames[tool] {
+				t.Fatalf("%s directly declares deferred zoro tool %s", entry.Name(), tool)
 			}
-			for _, tool := range strings.Split(text[start+len("tools: ["):end], ",") {
-				if strings.TrimSpace(tool) == name {
-					t.Fatalf("%s directly declares deferred zoro tool %s", entry.Name(), name)
+			if strings.HasPrefix(tool, "ext:") {
+				name := strings.TrimPrefix(tool, "ext:zoro/")
+				if !strings.HasPrefix(tool, "ext:zoro/") || !zoroNames[name] {
+					t.Fatalf("%s selects invalid extension tool %q", entry.Name(), tool)
 				}
+				selected++
 			}
 		}
-		if !strings.Contains(text, "codemode") || !strings.Contains(text, "tool_search") {
+		if selected == 0 || selected > 12 {
+			t.Fatalf("%s selects %d zoro tools; expected a small role-specific subset", entry.Name(), selected)
+		}
+		if !strings.Contains(text, "codemode") || !strings.Contains(text, "already declared") {
 			t.Fatalf("%s does not retain native deferred-tool access", entry.Name())
 		}
 	}

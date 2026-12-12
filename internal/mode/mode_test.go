@@ -108,12 +108,6 @@ func TestModeGuardTable(t *testing.T) {
 	if blocked, reason := m.Guard(b, "read", map[string]any{"path": "http://169.254.169.254/latest/meta-data"}); !blocked || !strings.Contains(reason, "metadata/internal") {
 		t.Fatalf("metadata read URL must be blocked: %v %q", blocked, reason)
 	}
-	if blocked, _ := m.Guard(b, "Agent", map[string]any{"subagent_type": "general-purpose"}); !blocked {
-		t.Fatal("generic agent must block")
-	}
-	if blocked, _ := m.Guard(b, "Agent", map[string]any{"subagent_type": "pentest-hunter"}); blocked {
-		t.Fatal("pentest agent must pass")
-	}
 	if blocked, reason := m.Guard(b, "bash", map[string]any{"command": "rm -rf /etc"}); !blocked || !strings.Contains(reason, "guardrail") {
 		t.Fatalf("dangerous bash: %v %q", blocked, reason)
 	}

@@ -179,8 +179,8 @@ func (m *Mode) AbortScanStart(sc session.SessionScope) {
 
 // Guard decides whether a tool call may proceed under pentest mode. Zoro is
 // an overlay, not a replacement tool set: every non-zoro tool remains usable
-// while the mode is on; zoro only gates its own tools, pentest agents, and
-// dangerous/out-of-scope shell calls.
+// while the mode is on; zoro only gates its own tools and dangerous or
+// out-of-scope shell/URL calls.
 func (m *Mode) Guard(b session.BoundScope, toolName string, input map[string]any) (bool, string) {
 	_, active := m.Lookup(b.Scope)
 	if zoroToolSet[toolName] && !active {
@@ -188,12 +188,6 @@ func (m *Mode) Guard(b session.BoundScope, toolName string, input map[string]any
 	}
 	if !active {
 		return false, ""
-	}
-	if toolName == "Agent" {
-		agentType, _ := input["subagent_type"].(string)
-		if agentType != "" && !SandboxAgents[strings.ToLower(strings.TrimSpace(agentType))] {
-			return true, "Pentest mode can spawn only pentest-* specialist agents (pentest-recon, pentest-hunter, pentest-validator, pentest-privesc, pentest-pivot, pentest-reporter)."
-		}
 	}
 	if toolName == "read" {
 		path, _ := input["path"].(string)
@@ -251,15 +245,6 @@ func (m *Mode) ActiveToolSet(preTools []string) []string {
 		}
 	}
 	return out
-}
-
-var SandboxAgents = map[string]bool{
-	"pentest-recon":     true,
-	"pentest-hunter":    true,
-	"pentest-validator": true,
-	"pentest-reporter":  true,
-	"pentest-privesc":   true,
-	"pentest-pivot":     true,
 }
 
 // discoveryTools are the ompig-slim primitives that expose the deferred zoro

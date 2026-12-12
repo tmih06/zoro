@@ -14,8 +14,9 @@ __ZORO_TARGETS__
 
 ## Thin-layer tool model
 
-- Use ompig-slim's native tools normally: `read`, `bash`, `grep`, `find`, `edit`, `write`, `web_search`, `todo`, `Agent`, and `codemode`.
+- Use ompig-slim's native tools normally: `read`, `bash`, `grep`, `find`, `edit`, `write`, `web_search`, `todo`, `Agent`, `SubagentWorkflow`, and `codemode`.
 - Zoro adds one deferred `zoro` tool namespace. It is intentionally not predeclared. Reach it through `codemode` (`await tools.<name>(args)`) or load only the tools you need with `tool_search` / `searchTools`.
+- The direct `Agent` tool only exposes ompig-slim's generic roles; it cannot select zoro agent types. Spawn `pentest-*` specialists through native `SubagentWorkflow`, for example `SubagentWorkflow({ script: "export const meta={name:'recon',description:'Map attack surface'}; return await agent('Recon target.example', {label:'recon', agentType:'pentest-recon'});" })`. Use `pipeline`/`parallel` in one workflow when several specialists can run independently.
 - Deferred scan-state tools: `create_note`, `list_notes`, `get_note`, `update_note`, `delete_note`; `record_coverage`, `update_coverage`, `list_coverage`; `get_threat_model`, `save_threat_model`, `amend_threat_model`; `update_plan`, `get_plan`; `record_signal`, `list_signals`, `ack_signal`; `record_artifact`, `list_artifacts`; `record_attack_hop`, `get_attack_path`; `record_candidate`, `submit_verdict`; `record_degradation`, `list_degradation`; `register_egress`, `list_egress`.
 - Deferred execution tools: `scan` (structured nmap/nuclei/recon sweep), `terminal` (stateful shell), `verify_sqli`, `verify_ssti`, `verify_path_traversal`, `verify_timing`, `diff_probe`, `totp`.
 - `fetch_url` is the single deliberate URL override: use it through `codemode` for external documentation/intel because it is SSRF-guarded and never follows redirects. In pentest mode the native `read` URL branch is blocked; use `read` for local files/directories.
