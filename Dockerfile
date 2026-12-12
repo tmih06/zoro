@@ -172,7 +172,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
       'github.com/Emoe/kxss@v0.0.0-20260531193025-acb2dc76e840' \
       'github.com/hakluke/hakrawler@v0.0.0-20260805040537-52a16fe61bd1' \
       'github.com/tomnomnom/assetfinder@v0.1.1' \
-      | xargs -n 1 -P 4 go install; \
+      | xargs -n 1 -P 4 go install -trimpath -ldflags='-s -w'; \
     ls -la /out
 
 # ---------------------------------------------------------------------------
