@@ -68,4 +68,4 @@ Failure recovery:
 - If output is too broad, scope `--config`, add `--severity`, or exclude known irrelevant paths.
 - If Pro mode fails, rerun with `--oss-only` or without `--pro` and note the loss of cross-file coverage.
 
-If uncertain, fetch the tool's upstream docs with `fetch_url` (site: semgrep.dev, query: semgrep <flag> cli).
+If uncertain, fetch the tool's upstream docs with deferred `fetch_url` (site: semgrep.dev, query: semgrep <flag> cli).

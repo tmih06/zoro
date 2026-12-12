@@ -63,4 +63,4 @@ Failure recovery:
 - If findings are unexpectedly empty, verify template selection (`-as` vs explicit `-t/-tags`).
 - If scan duration grows, reduce target set and enforce stricter template/severity filters.
 
-If uncertain, fetch the tool's upstream docs with `fetch_url` (site: docs.projectdiscovery.io, query: nuclei <flag> running).
+If uncertain, fetch the tool's upstream docs with deferred `fetch_url` (site: docs.projectdiscovery.io, query: nuclei <flag> running).

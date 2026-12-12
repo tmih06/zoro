@@ -8,10 +8,12 @@ package mode
 
 import (
 	"fmt"
-	"github.com/tmih06/zoro/internal/session"
 	"regexp"
 	"strings"
 	"sync"
+
+	"github.com/tmih06/zoro/internal/scope"
+	"github.com/tmih06/zoro/internal/session"
 )
 
 // Mode is the pentest-mode activation registry.
@@ -59,17 +61,6 @@ func scopeKeyOf(sc session.SessionScope) string {
 var zoroToolSet = func() map[string]bool {
 	m := map[string]bool{}
 	for _, n := range ToolNames {
-		m[n] = true
-	}
-	return m
-}()
-
-var allowedInMode = func() map[string]bool {
-	m := map[string]bool{}
-	for _, n := range ToolNames {
-		m[n] = true
-	}
-	for _, n := range orchestrationTools {
 		m[n] = true
 	}
 	return m
@@ -186,10 +177,10 @@ func (m *Mode) AbortScanStart(sc session.SessionScope) {
 	}
 }
 
-// Guard decides whether a tool call may proceed under pentest mode.
-// Rule order and reason strings are preserved from the original hook.
-// Unlike Prompt, Guard does not check ownerSessionID: child sessions
-// resolving to the owner's scope are guarded and allowed.
+// Guard decides whether a tool call may proceed under pentest mode. Zoro is
+// an overlay, not a replacement tool set: every non-zoro tool remains usable
+// while the mode is on; zoro only gates its own tools and dangerous or
+// out-of-scope shell/URL calls.
 func (m *Mode) Guard(b session.BoundScope, toolName string, input map[string]any) (bool, string) {
 	_, active := m.Lookup(b.Scope)
 	if zoroToolSet[toolName] && !active {
@@ -198,13 +189,14 @@ func (m *Mode) Guard(b session.BoundScope, toolName string, input map[string]any
 	if !active {
 		return false, ""
 	}
-	if !allowedInMode[toolName] {
-		return true, "Pentest mode is on: host-side tools are disabled. Read source and write scratch through bash in the container (the checkout is at /workspace; scratch is /tmp/zoro-scratch)."
-	}
-	if toolName == "Agent" {
-		agentType, _ := input["subagent_type"].(string)
-		if agentType != "" && !SandboxAgents[strings.ToLower(strings.TrimSpace(agentType))] {
-			return true, "Pentest mode can spawn only pentest-* specialist agents (pentest-recon, pentest-hunter, pentest-validator, pentest-privesc, pentest-pivot, pentest-reporter)."
+	if toolName == "read" {
+		path, _ := input["path"].(string)
+		lowerPath := strings.ToLower(strings.TrimSpace(path))
+		if strings.HasPrefix(lowerPath, "http://") || strings.HasPrefix(lowerPath, "https://") || strings.HasPrefix(lowerPath, "www.") {
+			if scope.BlockedFetchURL(path) {
+				return true, "Blocked: URL resolves to a restricted metadata/internal address."
+			}
+			return true, "Pentest mode blocks the native read URL branch because it is not SSRF-guarded. Use deferred fetch_url for external documentation/intel, bash+curl for target requests, and read for local files/directories."
 		}
 	}
 	if toolName == "bash" {
@@ -221,22 +213,32 @@ func (m *Mode) Guard(b session.BoundScope, toolName string, input map[string]any
 	return false, ""
 }
 
-// ActiveToolSet computes the mode's active tool list from the pre-mode set:
-// orchestration tools present in preTools, then all zoro tools, deduped.
-func (m *Mode) ActiveToolSet(preTools []string) []string {
-	keep := map[string]bool{}
-	for _, t := range orchestrationTools {
-		keep[t] = true
-	}
-	var out []string
+// WithoutZoroTools removes zoro tools from a declaration list. Deferred zoro
+// tools are never meant to be direct declarations, even if a pre-mode
+// tool_search activation left one loaded.
+func WithoutZoroTools(tools []string) []string {
+	out := make([]string, 0, len(tools))
 	seen := map[string]bool{}
-	for _, t := range preTools {
-		if keep[t] && !seen[t] {
-			out = append(out, t)
-			seen[t] = true
+	for _, t := range tools {
+		if zoroToolSet[t] || seen[t] {
+			continue
 		}
+		out = append(out, t)
+		seen[t] = true
 	}
-	for _, t := range ToolNames {
+	return out
+}
+
+// ActiveToolSet preserves the ompig-slim loadout and adds only discovery
+// tools needed to reach the deferred zoro namespace. Zoro tools are callable
+// from codemode whether or not tool_search loads them into declarations.
+func (m *Mode) ActiveToolSet(preTools []string) []string {
+	out := WithoutZoroTools(preTools)
+	seen := map[string]bool{}
+	for _, t := range out {
+		seen[t] = true
+	}
+	for _, t := range discoveryTools {
 		if !seen[t] {
 			out = append(out, t)
 			seen[t] = true
@@ -245,20 +247,9 @@ func (m *Mode) ActiveToolSet(preTools []string) []string {
 	return out
 }
 
-var SandboxAgents = map[string]bool{
-	"pentest-recon":     true,
-	"pentest-hunter":    true,
-	"pentest-validator": true,
-	"pentest-reporter":  true,
-	"pentest-privesc":   true,
-	"pentest-pivot":     true,
-}
-
-// orchestrationTools stay active in the root session while pentest mode is
-// on (harness machinery, not host access — everything is in-container).
-var orchestrationTools = []string{
-	"bash", "Agent", "get_subagent_result", "steer_subagent", "todo",
-}
+// discoveryTools are the ompig-slim primitives that expose the deferred zoro
+// namespace without declaring its tools upfront.
+var discoveryTools = []string{"codemode", "tool_search"}
 
 // dangerousCommands block destructive/exfiltrating commands even inside the
 // container — a pentest agent should never need them.
@@ -289,7 +280,6 @@ func dangerousCommandReason(cmd string) string {
 
 // ToolNames is every tool the extension registers, in registration order.
 var ToolNames = []string{
-	"think", "load_skill",
 	"create_note", "list_notes", "get_note", "update_note", "delete_note",
 	"record_coverage", "update_coverage", "list_coverage",
 	"get_threat_model", "save_threat_model", "amend_threat_model",
@@ -300,11 +290,11 @@ var ToolNames = []string{
 	"update_plan", "get_plan",
 	"record_signal", "list_signals", "ack_signal",
 	"fetch_url", "finish_scan",
-	"terminal", "python",
+	"terminal",
 	"verify_sqli", "verify_ssti", "verify_path_traversal", "verify_timing", "diff_probe",
 	"scan",
 	"record_candidate", "submit_verdict",
 	"record_degradation", "list_degradation",
 	"register_egress", "list_egress",
-	"thought", "login_and_save_session", "totp",
+	"totp",
 }

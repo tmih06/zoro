@@ -183,3 +183,39 @@ are non-findings.
 If you are unsure whether a candidate clears this bar: it clears it if
 you can name the input, the path, the missing or broken control, and the
 effect. It does not if any one of those is a guess.
+
+## Negative Constraints Checklist
+
+Before confirming any finding, verify it does not violate these rules. If it
+does, reject it:
+
+1. **Ignore hypothetical misuse** — functions that behave safely when called
+   correctly are not vulnerable merely because a caller could misuse them.
+2. **Ignore missing hygiene or defense-in-depth** — missing headers, local-only
+   test interfaces, or hardcoded mock data are not findings by themselves.
+3. **Require strict reproducibility** — fragile or unrepeatable timing quirks
+   are rejected, except automatable race conditions.
+4. **Avoid pedantic linting** — standard safe libraries and parameterized
+   access patterns are safe unless attacker-controlled input reaches a real
+   sink.
+5. **Do not stretch around mitigations** — if a mitigation blocks the primary
+   flaw, do not invent adjacent hypothetical bypasses without evidence.
+6. **Evaluate questionable paths pragmatically** — do not dismiss `/test` or
+   `/mock` surfaces if they are reachable in the production build.
+7. **Ignore theoretical resource-exhaustion DoS** — missing recursion limits
+   or cycle bounds are not findings unless the component is explicitly a DoS
+   defense.
+8. **Intrinsic flaws remain valid** — broken algorithms and static secrets are
+   findings even when no current caller was identified, if deployment exposure
+   is real.
+9. **Verify mitigations as implemented** — trailing slashes, parser flags, or
+   safe defaults count when they actually cover the attacker path.
+10. **Keep code paths strict** — cite only the exact sink/flaw file and line;
+    strip helper and caller noise.
+11. **Ignore SIMD/vector padding violations** — pre-allocated safety buffers
+    are by design.
+12. **Ensure source coherence** — every cited path, function, and line must
+    exist in the target source.
+13. **Trace attacker control across the trust boundary** — cite the exact
+    ingress point; input originating solely from trusted server state is a
+    false positive.

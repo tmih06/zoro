@@ -1,7 +1,8 @@
 package tools
 
-// Execution tools: fetch_url, finish_scan, terminal, python, verify_*,
-// diff_probe, scan — executed directly in-container via curl/exec.
+// Execution tools that ompig-slim does not already provide safely:
+// SSRF-guarded fetch, finish_scan, persistent terminal, verify_*, diff_probe,
+// and structured scan.
 
 import (
 	"context"
@@ -45,9 +46,9 @@ func sanitizeExternal(content string) string {
 func regFetchURL(reg registrar, ex executor.Executor) {
 	reg.Tool("fetch_url", "Fetch URL", `Fetch a web page or API response and return clean text/markdown — SSRF-guarded and prompt-injection-sanitized.
 
-Use this for reading external intel: NVD/MITRE/GHSA advisories, CVE write-ups, vendor docs, JSON APIs, exploit-db entries. Do NOT use it for active testing against the target (that's bash + curl/sqlmap/nuclei).
+Use this for external intel and documentation in pentest mode instead of the native read URL branch: NVD/MITRE/GHSA advisories, CVE write-ups, vendor docs, JSON APIs, exploit-db entries. Do NOT use it for active testing against the target (that's bash + curl/sqlmap/nuclei).
 
-Blocked: cloud metadata endpoints (169.254.169.254, metadata.google.internal), RFC1918/loopback addresses, and non-HTTP(S) schemes. Redirects are never followed (the Location may resolve to a private host).`,
+Blocked: cloud metadata endpoints (169.254.169.254, metadata.google.internal), RFC1918/loopback addresses, and non-HTTP(S) schemes. Redirects are never followed because the Location may resolve to a private host.`,
 		objSchema(map[string]any{
 			"url":        sProp("The URL to fetch (http/https only)."),
 			"max_length": numProp("Max characters to return (default 50000)."),
@@ -296,7 +297,7 @@ func degradationToAny(degs []store.Degradation) []any {
 	return out
 }
 
-// --- terminal / python ---------------------------------------------------------
+// --- terminal ------------------------------------------------------------------
 
 // terminalAction implements the terminal tool over an executor.Executor.
 func terminalAction(ex executor.Executor, owner, action, sessionID, input, command string) map[string]any {
@@ -358,18 +359,6 @@ func terminalAction(ex executor.Executor, owner, action, sessionID, input, comma
 	return map[string]any{"success": false, "error": fmt.Sprintf("Unknown action '%s'", action)}
 }
 
-// binarySaverForScan adapts a bound scan to BoundOutput's BinarySaver.
-func binarySaverForScan(bound *store.Scan) executor.BinarySaver {
-	var dir string
-	if bound != nil {
-		dir = bound.Dir()
-	}
-	ev := evidence.EvidenceForScanDir(dir)
-	return func(raw []byte) string {
-		return ev.CaptureBinary(string(raw))
-	}
-}
-
 func openFollowUpRows(open []store.CoverageEntry) []report.OpenFollowUpRow {
 	out := make([]report.OpenFollowUpRow, 0, len(open))
 	for _, e := range open {
@@ -390,7 +379,7 @@ func unfiledRows(notes []store.Note) []report.UnfiledFindingRow {
 	return out
 }
 
-func regTerminalPython(reg registrar, ex executor.Executor) {
+func regTerminal(reg registrar, ex executor.Executor) {
 	reg.Tool("terminal", "Terminal", `Run commands in a persistent interactive shell session — for SSH, nc, msfconsole, python REPLs, and other stateful tools.
 
 Unlike bash (one-shot), terminal keeps a session alive across calls. Use session_id to send input to an existing session, or omit to spawn a new one. Sessions run inside the zoro container.
@@ -410,37 +399,6 @@ Actions:
 		func(c Call) string {
 			owner := c.RootStore().StateRoot()
 			return c.JSON(terminalAction(ex, owner, c.Str("action"), strings.TrimSpace(c.Str("session_id")), c.Str("input"), c.Str("command")))
-		})
-
-	reg.Tool("python", "Python", `Run a Python script in the container — for exploit development, payload encoding/decoding, crypto, and data processing.
-
-Unlike bash (which runs shell commands), python executes a script directly. Use it for: writing exploit PoCs, encoding/decoding payloads (base64, URL, hex), crypto operations (JWT signing, hash cracking), parsing tool output, and any task where a script is cleaner than a shell one-liner.
-
-stdout/stderr are captured and returned.`,
-		objSchema(map[string]any{
-			"code":    sProp("The Python script to execute."),
-			"timeout": numProp("Timeout in seconds (default 60)."),
-		}, "code"),
-		func(c Call) string {
-			code := c.Str("code")
-			if strings.TrimSpace(code) == "" {
-				return c.Fail("code is required")
-			}
-			timeoutS := int(c.Num("timeout", 60))
-			if timeoutS < 5 {
-				timeoutS = 5
-			}
-			if timeoutS > 300 {
-				timeoutS = 300
-			}
-			st := c.ScanStore()
-			res := ex.Run(context.Background(), executor.RunRequest{Argv: []string{"python3", "-c", code}, TimeoutS: timeoutS})
-			text, savedTo := executor.BoundOutput(res.Output, res.TimedOut, timeoutS, binarySaverForScan(st))
-			details := map[string]any{"exitCode": res.Code, "timedOut": res.TimedOut}
-			if savedTo != "" {
-				details["savedTo"] = savedTo
-			}
-			return c.JSON(map[string]any{"success": true, "output": text, "details": details})
 		})
 }
 
@@ -748,7 +706,7 @@ func absInt(v int) int {
 var nmapPortRe = regexp.MustCompile(`(?s)<port\s+protocol="([^"]+)"\s+portid="(\d+)"[^>]*>.*?<state\s+state="([^"]+)"[^>]*/>.*?<service\s+name="([^"]*)"(?:[^>]*?product="([^"]*)")?(?:[^>]*?version="([^"]*)")?[^>]*/>`)
 
 func regScan(reg registrar, ex executor.Executor) {
-	reg.Tool("scan", "store.Scan", `Run a structured security scan — nmap port scan, nuclei template scan, or recon sweep — with parsed, deduplicated output.
+	reg.Tool("scan", "Scan", `Run a structured security scan — nmap port scan, nuclei template scan, or recon sweep — with parsed, deduplicated output.
 
 Unlike raw bash (which returns unstructured text), scan parses the tool's output into a structured result: open ports with services, or findings with severity/template/host. Use it for recon and vuln scanning instead of parsing nmap/nuclei output manually.
 
@@ -975,12 +933,12 @@ func firstStr(m map[string]any, keys ...string) string {
 	return ""
 }
 
-// regExecTools wires the execution-surface tools. (thought, totp, and the
-// login stub live in regEgressEtc, mirroring the TS file layout.)
+// regExecTools wires the execution-surface tools. totp lives in regEgressEtc,
+// mirroring the TS file layout.
 func regExecTools(reg registrar, ex executor.Executor) {
 	regFetchURL(reg, ex)
 	regFinishScan(reg, ex)
-	regTerminalPython(reg, ex)
+	regTerminal(reg, ex)
 	regVerifyTools(reg, ex)
 	regScan(reg, ex)
 }

@@ -62,4 +62,4 @@ Failure recovery:
 - If provider errors appear, lower `-rl` and apply `-rls` per source.
 - If runs take too long, lower scope or split domain batches.
 
-If uncertain, fetch the tool's upstream docs with `fetch_url` (site: docs.projectdiscovery.io, query: subfinder <flag> usage).
+If uncertain, fetch the tool's upstream docs with deferred `fetch_url` (site: docs.projectdiscovery.io, query: subfinder <flag> usage).

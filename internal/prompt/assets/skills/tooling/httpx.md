@@ -73,7 +73,7 @@ Failure recovery:
 - If output is noisy, add `-fc` filters or `-fd` duplicate filtering.
 - If HTTPS-only probing misses HTTP services, rerun with `-nf` (and avoid `-nfs`).
 
-If uncertain, fetch the tool's upstream docs with `fetch_url` (site: docs.projectdiscovery.io, query: httpx <flag> usage).
+If uncertain, fetch the tool's upstream docs with deferred `fetch_url` (site: docs.projectdiscovery.io, query: httpx <flag> usage).
 
 Companion: `wafw00f <url>` fingerprints the WAF/CDN in front of a target
 (Cloudflare, Akamai, AWS WAF, etc.). Run it once after httpx confirms the

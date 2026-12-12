@@ -3,8 +3,8 @@ package tools
 // Tool dispatch module — the one seam between tool handlers and the host.
 // Handlers receive a Call (bound scan, caller identity, typed params, result
 // builders) instead of the raw host context + param map, so they are
-// named functions testable without a host. Registration (DefaultActive,
-// schemas, descriptions) is byte-identical to before.
+// named functions testable without a host. Registration centralizes deferred
+// exposure and the zoro namespace so tool metadata is never directly declared.
 
 import (
 	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
@@ -52,10 +52,15 @@ type registrar interface {
 // extRegistrar adapts the registrar interface to the injected host extension.
 type extRegistrar struct{ e *sdk.Extension }
 
-func (r extRegistrar) register(name, label, desc string, schema sdk.Schema, needsScan bool, run func(c Call, st *store.Scan) string) {
-	r.e.RegisterTool(sdk.ToolDefinition{
+var zoroNamespace = &sdk.ToolNamespace{
+	Name: "zoro", Aliases: sdk.NewToolNamespaceAliases("pentest"),
+	Description: "Deferred pentest scan-state, verification, reporting, and execution tools.",
+}
+
+func zoroToolDefinition(name, label, desc string, schema sdk.Schema, needsScan bool, run func(c Call, st *store.Scan) string) sdk.ToolDefinition {
+	return sdk.ToolDefinition{
 		Name: name, Label: label, Description: desc, Parameters: schema,
-		DefaultActive: falsePtr(),
+		Exposure: sdk.ToolExposureDeferred, Namespace: zoroNamespace,
 		Execute: func(ctx sdk.Context, params map[string]any) (any, error) {
 			c := bindCall(ctx, params)
 			if needsScan && c.scan == nil {
@@ -63,7 +68,11 @@ func (r extRegistrar) register(name, label, desc string, schema sdk.Schema, need
 			}
 			return run(c, c.scan), nil
 		},
-	})
+	}
+}
+
+func (r extRegistrar) register(name, label, desc string, schema sdk.Schema, needsScan bool, run func(c Call, st *store.Scan) string) {
+	r.e.RegisterTool(zoroToolDefinition(name, label, desc, schema, needsScan, run))
 }
 
 func (r extRegistrar) Tool(name, label, desc string, schema sdk.Schema, h Handler) {

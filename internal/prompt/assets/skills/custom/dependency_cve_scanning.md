@@ -319,7 +319,7 @@ metrics in the breakdown and say in the reasoning that the deployment matches
 the advisory. A contextual rating is a claim you must be able to defend, and it
 never replaces `advisory_cvss` as the published reference.
 
-Verify the CVE with `fetch_url` against NVD/GHSA/vendor advisories before reporting. Never guess or
+Verify the CVE with deferred `fetch_url` or `web_search` against NVD/GHSA/vendor advisories before reporting. Never guess or
 hallucinate a CVE id.
 
 ## Anti-patterns

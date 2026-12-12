@@ -43,7 +43,7 @@ func TestRegistrationGolden(t *testing.T) {
 		"create_vulnerability_report": true, "create_dependency_report": true,
 		"update_vulnerability_report": true, "list_reports": true, "get_report": true, "disprove_report": true,
 		"record_artifact": true, "list_artifacts": true, "record_attack_hop": true, "get_attack_path": true,
-		"update_plan": true, "get_plan": true, "finish_scan": true, "thought": true,
+		"update_plan": true, "get_plan": true, "finish_scan": true,
 		"record_candidate": true, "submit_verdict": true, "record_signal": true, "list_signals": true,
 		"ack_signal": true, "record_degradation": true, "list_degradation": true,
 		"register_egress": true, "list_egress": true,
@@ -104,9 +104,22 @@ func TestHandlerViaHostCall(t *testing.T) {
 		t.Fatalf("notes = %+v", notes)
 	}
 	// Non-gated handler through the same capture.
-	think := capReg.handlers["think"]
-	if got := think(&hostCall{params: map[string]any{"thought": "plan"}}); got == "" {
-		t.Fatal("think returned empty")
+	totp := capReg.handlers["totp"]
+	if got := totp(&hostCall{params: map[string]any{"secret": "JBSWY3DPEHPK3PXP"}}); got == "" {
+		t.Fatal("totp returned empty")
+	}
+}
+
+func TestZoroToolDefinitionDeferred(t *testing.T) {
+	def := zoroToolDefinition("create_note", "Create Note", "desc", sdk.Schema{}, true, func(c Call, _ *store.Scan) string { return "ok" })
+	if def.Exposure != sdk.ToolExposureDeferred {
+		t.Fatalf("exposure = %q", def.Exposure)
+	}
+	if def.Namespace == nil || def.Namespace.Name != "zoro" {
+		t.Fatalf("namespace = %#v", def.Namespace)
+	}
+	if def.DefaultActive != nil && *def.DefaultActive {
+		t.Fatal("zoro tools must not be default-active")
 	}
 }
 

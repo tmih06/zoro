@@ -62,7 +62,7 @@ Failure recovery:
 - If response noise is too high, tighten `-mc/-fc/-fs` instead of increasing load.
 - If runtime is too long, lower `-rate/-t` and tighten scope.
 
-If uncertain, fetch the tool's upstream docs with `fetch_url` (site: github.com/ffuf/ffuf, query: <flag> README).
+If uncertain, fetch the tool's upstream docs with deferred `fetch_url` (site: github.com/ffuf/ffuf, query: <flag> README).
 
 Alternate tool for path/file enumeration: `dirsearch -u <url> -e php,html,js,json`
 ships with curated wordlists, sane defaults, and built-in recursion. Reach

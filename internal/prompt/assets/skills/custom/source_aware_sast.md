@@ -131,7 +131,7 @@ Record candidate names and verify ownership/existence without claiming or publis
 
 For npm/JavaScript, distinguish the package name from the executable name and
 model the actual working directory, dependency tree, global bin directory,
-cache, and registry configuration. `load_skill(["npx_confusion"])` when a bare
+cache, and registry configuration. Read `references/custom/npx_confusion.md` when a bare
 `npx`/`npm exec` command may fall back from a missing executable to a public
 package. Trivy cannot detect this class because no installed package version
 needs to be vulnerable.
@@ -157,7 +157,7 @@ trivy fs --scanners vuln,misconfig --timeout 30m --offline-scan \
 Known-CVE dependency findings are the one exception to the "report only after
 dynamic validation" rule below: report each one with `create_dependency_report`
 (not `create_vulnerability_report`), setting `advisory_cvss` from the published
-advisory. `load_skill(["dependency_cve_scanning"])` for the full SCA workflow.
+advisory. Read `references/custom/dependency_cve_scanning.md` for the full SCA workflow.
 
 ## JavaScript-Side Coverage
 

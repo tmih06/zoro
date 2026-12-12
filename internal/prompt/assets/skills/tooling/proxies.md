@@ -9,7 +9,7 @@ Reach for this when the *IP* is blocked, not the request shape. Symptoms:
 every request 403/429 regardless of payload, TCP RSTs after a burst, timeouts
 that started at a fixed moment, CAPTCHA walls, `curl` to the target fails while
 other hosts still work. If only some request patterns trip the WAF, that's a
-signature block — fix the request (timing/UA/payload), see `load_skill("tool_recovery")` first.
+signature block — fix the request (timing/UA/payload), read `references/tooling/tool_recovery.md` first.
 
 ## Reality check (validated 2026-10-01)
 

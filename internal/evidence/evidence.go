@@ -63,7 +63,7 @@ func EvidenceForScanDir(dir string) EvidenceStore {
 	return NewEvidenceStore(dir)
 }
 
-var captureToolNames = map[string]bool{"bash": true, "scan": true, "python": true, "terminal": true}
+var captureToolNames = map[string]bool{"bash": true, "scan": true, "terminal": true}
 
 func (e *fileEvidence) CaptureToolResult(data map[string]any) string {
 	toolName, _ := data["toolName"].(string)
