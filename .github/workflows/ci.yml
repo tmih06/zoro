@@ -105,6 +105,8 @@ jobs:
             echo "all tools present"
             test "$(command -v httpx)" = "/usr/local/bin/httpx"
             echo "httpx resolves to ProjectDiscovery build"
+            semgrep --version >/dev/null
+            echo "semgrep executes"
           '
 
       - name: Baked agent config
