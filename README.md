@@ -152,7 +152,7 @@ make image      # docker build -t zoro:latest .
 make run        # ./run.sh
 ```
 
-`OMPIG_SLIM_BIN=/path/to/ompig-slim make smoke` — point it at the pinned v0.3.2 release binary. `scripts/fetch-ompig-release.sh v0.3.2 amd64 ./bin/ompig-slim` downloads and checksum-verifies the same artifact the image uses; pass `arm64` on ARM Linux. Add a fourth argument such as `$HOME/.pi` when you also need the script to stage the PiG SDK.
+`OMPIG_SLIM_BIN=/path/to/ompig-slim make smoke` — point it at the pinned v0.3.2 release binary. `scripts/fetch-ompig-release.sh "$(scripts/bump-ompig.sh --current)" amd64 ./bin/ompig-slim` downloads and checksum-verifies the same artifact the image uses; pass `arm64` on ARM Linux. Add a fourth argument such as `$HOME/.pi` when you also need the script to stage the PiG SDK.
 
 ## Releases & ompig-slim sync automation
 
