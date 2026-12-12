@@ -21,15 +21,17 @@ import threading
 import time
 
 
-def registered_zoro_tools():
-    mode_go = pathlib.Path(__file__).resolve().parents[1] / "internal" / "mode" / "mode.go"
-    match = re.search(r"var ToolNames = \[\]string\{(.*?)\n\}", mode_go.read_text(), re.S)
-    if not match:
-        raise RuntimeError("could not parse mode.ToolNames")
-    return set(re.findall(r'"([^"]+)"', match.group(1)))
+def registered_zoro_tools(binary, zoro_bin):
+    result = subprocess.run(
+        [str(binary), "install", str(zoro_bin), "--validate-only", "--json"],
+        check=False, capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        raise RuntimeError("extension validation failed before smoke: " + result.stderr[-1000:])
+    return set(json.loads(result.stdout).get("tools", []))
 
 
-ZORO_TOOLS = registered_zoro_tools()
+ZORO_TOOLS = set()
 
 
 class ModelServer(http.server.BaseHTTPRequestHandler):
@@ -177,6 +179,9 @@ class ModelServer(http.server.BaseHTTPRequestHandler):
 def main():
     binary = pathlib.Path(sys.argv[1]).resolve()
     zoro_bin = pathlib.Path(sys.argv[2]).resolve()
+    ZORO_TOOLS.update(registered_zoro_tools(binary, zoro_bin))
+    if len(ZORO_TOOLS) != 42:
+        raise RuntimeError(f"expected 42 deferred zoro tools from validation, got {len(ZORO_TOOLS)}")
     with tempfile.TemporaryDirectory(prefix="zoro-smoke-") as directory:
         root = pathlib.Path(directory)
         agent_dir = root / "agent"
