@@ -13,7 +13,7 @@ Zoro is container-first by design: **the harness itself lives in the container**
 ```
 host                                  zoro:latest container
 ────                                  ─────────────────────
-./run.sh  ──docker run -it──►  ompig-slim (pinned v0.3.0, baked)
+./run.sh  ──docker run -it──►  ompig-slim (pinned v0.3.2, baked)
   mounts $PWD at /workspace      zoro plugin (Go, pre-installed)
   ~/.pi in zoro-home volume      pentest toolchain (nmap, nuclei, …)
                                  /zoro <target>  →  scan starts here
@@ -21,8 +21,8 @@ host                                  zoro:latest container
 
 The image is baked at build time with, in one place:
 
-- the **ompig-slim binary built from the pinned ref** (`OMPIG_SLIM_REF`, default **`v0.3.0`** — the latest ompig-slim release; bump the build-arg to move),
-- the **zoro plugin binary** built against that exact ref's staged PiG SDK and pre-installed (`ompig-slim install /opt/zoro/zoro` at image build),
+- the **official checksum-verified ompig-slim release binary** for the pinned ref (`OMPIG_SLIM_REF`, default **`v0.3.2`** — the latest ompig-slim release; bump the build-arg to move),
+- the **zoro plugin binary** built against the SDK staged by that exact release binary and pre-installed (`ompig-slim install /opt/zoro/zoro` at image build),
 - the **full pentest toolchain** (ProjectDiscovery suite, sqlmap, ffuf, hydra, impacket, NetExec, semgrep, trivy, …; data-driven via `sandbox/tools-apt.txt` + `sandbox/tools-pip.txt`),
 - baked agent config: `pentest-*` specialist definitions, subagents enabled, the `pentest-red` theme.
 
@@ -117,8 +117,8 @@ scans/<scanId>/
 
 ```
 run.sh                  host entrypoint: pull image, docker run, attach
-Dockerfile              multi-stage bake: ompig-slim@v0.3.0 + zoro + pentest tools
-docker/                 zoro-entrypoint.sh, bootstrap-vendor.sh (ompig build helper)
+Dockerfile              multi-stage bake: ompig-slim@v0.3.2 + zoro + pentest tools
+docker/                 zoro-entrypoint.sh
 sandbox/                tools-apt.txt / tools-pip.txt / tempmail.py (pentest toolchain)
 cmd/zoro/               standalone extension binary (main)
 zoro/                   plugin assembly: Extension factory, /zoro toggle, host adapter
@@ -135,6 +135,8 @@ internal/
   params/               leaf helpers (param accessors, timestamps, truncation)
 assets live in internal/prompt/assets/ (skills/, agents/, themes/, prompt_template.txt)
 scripts/smoke.py        fake-model E2E (activation → guard → gate → report → finish)
+scripts/fetch-ompig-release.sh
+                         checksum-verified release-artifact downloader + SDK stager
 ```
 
 ## Development
@@ -150,7 +152,7 @@ make image      # docker build -t zoro:latest .
 make run        # ./run.sh
 ```
 
-`OMPIG_SLIM_BIN=/path/to/ompig-slim make smoke` — point it at the pinned v0.3.0 binary you built from `tmih06/ompig-slim` (see the Dockerfile `ompig-build` stage for the exact recipe, including `scripts/bootstrap-vendor.sh`).
+`OMPIG_SLIM_BIN=/path/to/ompig-slim make smoke` — point it at the pinned v0.3.2 release binary. `scripts/fetch-ompig-release.sh v0.3.2 amd64 ./bin/ompig-slim` downloads and checksum-verifies the same artifact the image uses; pass `arm64` on ARM Linux. Add a fourth argument such as `$HOME/.pi` when you also need the script to stage the PiG SDK.
 
 ## Releases & ompig-slim sync automation
 
@@ -164,7 +166,7 @@ Every new stable ompig-slim version — major, minor, **or patch** — cuts a ma
 | `v0.4.0` | `v0.4.0-zoro.1` |
 | `v0.4.0` (zoro-only rebuild) | `v0.4.0-zoro.2` |
 
-On a new version the workflow rewrites every pin (Dockerfile `OMPIG_SLIM_REF`, CI env, docs) and the plugin `Version` via `scripts/bump-ompig.sh`, verifies the result against the new ompig-slim (unit tests, validate, smoke E2E, amd64 image build + in-image checks — nothing is published if any of these fail), then commits, tags, re-verifies the tagged commit with the full CI workflow, publishes the multi-arch image to GHCR (`:latest` + `:<version>`), and creates the GitHub release. Each poll considers only the newest stable release, and if a run ever dies after tagging, the next scheduled run detects the missing image/release and re-dispatches just those pieces.
+On a new version the workflow rewrites every pin (Dockerfile `OMPIG_SLIM_REF`, CI env, docs) and the plugin `Version` via `scripts/bump-ompig.sh`, downloads the checksum-verified release artifact and uses it to stage the SDK, verifies the result (unit tests, validate, smoke E2E, amd64 image build + in-image checks — nothing is published if any of these fail), then commits, tags, re-verifies the tagged commit with the full CI workflow, publishes the multi-arch image to GHCR (`:latest` + `:<version>`), and creates the GitHub release. Each poll considers only the newest stable release, and if a run ever dies after tagging, the next scheduled run detects the missing image/release and re-dispatches just those pieces.
 
 ```sh
 # manual sync check / forced sync
@@ -173,8 +175,6 @@ gh workflow run sync-ompig.yml --ref master -f ompig_ref=v0.4.0      # sync to a
 scripts/bump-ompig.sh --current                                      # prints the pinned ref
 scripts/bump-ompig.sh v0.4.0 0.4.0-zoro.1                            # local pin+version bump
 ```
-
-Note: the first sync run cuts `v0.3.0-zoro.1` — a matching release for the currently pinned ompig-slim `v0.3.0`, since no zoro release tracks it yet (the older `v0.1.0` tag predates the scheme).
 
 ## Design notes
 

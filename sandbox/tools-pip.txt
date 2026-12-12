@@ -1,28 +1,28 @@
 # pip packages installed into the sandbox image — one per line.
 # Add a Python tool by appending its PyPI name (or a git+https URL) here.
-# git+https installs require `git`, which tools-apt.txt provides (apt runs first).
+# git+https installs require `git`; the pipbuild stage installs it transiently.
 
 # --- HTTP / web testing ---
-httpx
-wafw00f
-arjun
-uro
+httpx==0.28.1
+wafw00f==2.4.2
+arjun==2.2.7
+uro==1.0.2
 
 # --- SAST ---
-semgrep
+semgrep==1.189.0
 
 # --- SMB / AD ---
 # netexec and enum4linux-ng are not published to PyPI — install from git.
-git+https://github.com/Pennyw0rth/NetExec
-git+https://github.com/cddmp/enum4linux-ng
+git+https://github.com/Pennyw0rth/NetExec@b5f80040c76a022fa70b03c777a62f7186053dcd
+git+https://github.com/cddmp/enum4linux-ng@288826fd9ee89b61d846e59f17b77bae4fb671ee
 
 # --- secrets / exploitation ---
 impacket
-PyJWT
+PyJWT==2.15.1
 
 # --- parameter mining (PyPI release is stale; upstream is git-only) ---
-git+https://github.com/devanshbatham/paramspider
+git+https://github.com/devanshbatham/paramspider@c44bdaae54789b237028e309b603d1aa5ad52e5e
 
 # --- binary exploitation ---
-pwntools
-ropper
+pwntools==4.15.1
+ropper==1.13.13

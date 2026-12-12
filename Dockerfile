@@ -6,34 +6,28 @@
 #
 # Build:
 #   docker build -t zoro:latest .
-#   docker build --build-arg OMPIG_SLIM_REF=v0.3.0 -t zoro:latest .   # bump harness
+#   docker build --build-arg OMPIG_SLIM_REF=v0.3.2 -t zoro:latest .   # bump harness
 #
-# OMPIG_SLIM_REF defaults to v0.3.0 — the latest ompig-slim release.
-# The zoro extension is built against the SDK that exact ref stages, so
-# harness version and plugin always match.
+# OMPIG_SLIM_REF defaults to v0.3.2 — the latest ompig-slim release.
+# The image consumes that release's official checksum-verified artifact
+# instead of rebuilding ompig-slim from source; the zoro extension is then
+# built against the SDK staged by the exact same binary.
 
 # ---------------------------------------------------------------------------
-# Stage 0a: build the pinned ompig-slim binary from source.
-# The committed vendor/ tree only carries the maintained PiG sources;
-# bootstrap-vendor.sh (from ompig-slim HEAD) restores the pinned modules
-# without regenerating the patched PiG tree.
+# Stage 0a: download and verify the pinned ompig-slim release binary, then
+# stage the PiG SDK with that exact binary for the extension build.
 # ---------------------------------------------------------------------------
-FROM golang:1.27-bookworm AS ompig-build
+FROM debian:bookworm-slim AS ompig-fetch
 SHELL ["/bin/bash", "-c"]
-ARG OMPIG_SLIM_REF=v0.3.0
-WORKDIR /src
-RUN set -euo pipefail; \
-    git init -q .; \
-    git remote add origin https://github.com/tmih06/ompig-slim.git; \
-    git fetch --depth 1 origin "refs/tags/${OMPIG_SLIM_REF}"; \
-    git checkout -q FETCH_HEAD; \
-    mkdir -p scripts
-COPY docker/bootstrap-vendor.sh scripts/bootstrap-vendor.sh
-RUN bash scripts/bootstrap-vendor.sh \
-    && CGO_ENABLED=0 go build -mod=vendor -trimpath -ldflags="-s -w" -o /out/ompig-slim ./cmd/ompig-slim \
-    && mkdir -p /sdkhome \
-    && PIG_HOME=/sdkhome HOME=/sdkhome /out/ompig-slim extension init /tmp/scaffold >/dev/null \
-    && ls /sdkhome/state/pigsdk/sdk-*/go.mod
+ARG OMPIG_SLIM_REF=v0.3.2
+ARG TARGETARCH
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+COPY scripts/fetch-ompig-release.sh /tmp/fetch-ompig-release.sh
+RUN /tmp/fetch-ompig-release.sh \
+    "$OMPIG_SLIM_REF" "${TARGETARCH:-$(dpkg --print-architecture)}" \
+    /out/ompig-slim /sdkhome
 
 # ---------------------------------------------------------------------------
 # Stage 0b: build the zoro extension binary against the staged SDK of the
@@ -41,10 +35,12 @@ RUN bash scripts/bootstrap-vendor.sh \
 # ---------------------------------------------------------------------------
 FROM golang:1.27-bookworm AS zoro-build
 SHELL ["/bin/bash", "-c"]
-COPY --from=ompig-build /sdkhome/state/pigsdk /pigsdk
+COPY --from=ompig-fetch /sdkhome/state/pigsdk /pigsdk
 WORKDIR /src
 COPY . .
-RUN set -euo pipefail; \
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    set -euo pipefail; \
     sdk="$(ls -d /pigsdk/sdk-* | head -1)"; \
     printf '\nreplace github.com/MichaelKinsy/PiG/extensions/sdk => %s\n' "$sdk" >> go.mod; \
     printf '\nreplace github.com/MichaelKinsy/PiG/extensions/sdk => %s\n' "$sdk" >> cmd/zoro/go.mod; \
@@ -155,25 +151,28 @@ RUN set -euo pipefail; \
 # ---------------------------------------------------------------------------
 # Stage 2: gobuild — Go tools without usable release binaries.
 # ---------------------------------------------------------------------------
-FROM golang:bookworm AS gobuild
+FROM golang:1.27-bookworm AS gobuild
 
 ARG TARGETARCH
 ENV CGO_ENABLED=0 GOOS=linux GOBIN=/out
 
 SHELL ["/bin/bash", "-c"]
 
-RUN set -euo pipefail; \
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    set -euo pipefail; \
     export GOARCH="${TARGETARCH:-$(dpkg --print-architecture)}"; \
     mkdir -p /out; \
-    go install github.com/tomnomnom/anew@latest; \
-    go install github.com/tomnomnom/qsreplace@latest; \
-    go install github.com/tomnomnom/unfurl@latest; \
-    go install github.com/tomnomnom/waybackurls@latest; \
-    go install github.com/lc/gau/v2/cmd/gau@latest; \
-    go install github.com/Emoe/kxss@latest; \
-    go install github.com/hakluke/hakrawler@latest; \
-    git clone --depth 1 https://github.com/tomnomnom/assetfinder /tmp/assetfinder \
-        && cd /tmp/assetfinder && go mod init assetfinder && go build -o /out/assetfinder .; \
+    printf '%s\n' \
+      'github.com/tomnomnom/anew@v0.1.1' \
+      'github.com/tomnomnom/qsreplace@v0.0.3' \
+      'github.com/tomnomnom/unfurl@v0.4.3' \
+      'github.com/tomnomnom/waybackurls@v0.1.0' \
+      'github.com/lc/gau/v2/cmd/gau@v2.2.4' \
+      'github.com/Emoe/kxss@v0.0.0-20260531193025-acb2dc76e840' \
+      'github.com/hakluke/hakrawler@v0.0.0-20260805040537-52a16fe61bd1' \
+      'github.com/tomnomnom/assetfinder@v0.1.1' \
+      | xargs -n 1 -P 4 go install; \
     ls -la /out
 
 # ---------------------------------------------------------------------------
@@ -181,11 +180,32 @@ RUN set -euo pipefail; \
 # ---------------------------------------------------------------------------
 FROM debian:bookworm-slim AS wpscan
 
+ARG WPSCAN_VER=3.8.28
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
        ruby ruby-dev build-essential libcurl4-openssl-dev libffi-dev \
        libxml2-dev libxslt1-dev zlib1g-dev \
-    && gem install wpscan --no-document --bindir /usr/local/bin \
+    && gem install wpscan -v "$WPSCAN_VER" --no-document --bindir /usr/local/bin \
+    && rm -rf /var/lib/apt/lists/* /var/lib/gems/3.1.0/cache \
+       /var/lib/gems/3.1.0/doc /var/lib/gems/3.1.0/build_info
+
+# ---------------------------------------------------------------------------
+# Stage 3b: jre — patator's keystore_pass module only needs `keytool`; build a
+# minimal Java runtime instead of shipping Debian's full desktop-capable JRE.
+# The JDK and build dependencies stay in this disposable stage.
+# ---------------------------------------------------------------------------
+FROM debian:bookworm-slim AS jre-build
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends openjdk-17-jdk-headless binutils \
+    && jlink --add-modules java.base,jdk.crypto.ec \
+       --strip-debug --no-man-pages --no-header-files --compress=2 \
+       --output /jre \
+    && /jre/bin/keytool -genkeypair -alias zoro-jre-test -keyalg EC \
+       -groupname secp256r1 -dname CN=zoro -storetype PKCS12 \
+       -keystore /tmp/zoro-jre-test.p12 -storepass changeit \
+       -keypass changeit -validity 1 >/dev/null 2>&1 \
+    && rm -f /tmp/zoro-jre-test.p12 \
     && rm -rf /var/lib/apt/lists/*
 
 # ---------------------------------------------------------------------------
@@ -194,8 +214,9 @@ RUN apt-get update \
 # final image by building here and copying the venv.
 # ---------------------------------------------------------------------------
 FROM debian:bookworm-slim AS pipbuild
+ARG RUST_TOOLCHAIN=1.100.1
 
-ENV PIP_BREAK_SYSTEM_PACKAGES=1 PIP_NO_CACHE_DIR=1
+ENV PIP_BREAK_SYSTEM_PACKAGES=1
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -204,14 +225,20 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 # aardwolf (NetExec dep) needs rustc >=1.74; bookworm ships 1.63 — use rustup.
-RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$RUST_TOOLCHAIN"
 ENV PATH="/root/.cargo/bin:$PATH"
 
+# Strip Python native extensions after installation, but not semgrep-core:
+# strip rewrites its OCaml runtime symbol table badly enough that semgrep exits 127.
 COPY sandbox/tools-pip.txt /tmp/
-RUN python3 -m venv /opt/venv \
-    && grep -v '^\s*#' /tmp/tools-pip.txt | grep -v '^\s*$' > /tmp/pip.list \
-    && xargs -a /tmp/pip.list -n 1 /opt/venv/bin/pip3 install \
-    && rm -f /tmp/pip.list /tmp/tools-pip.txt
+RUN --mount=type=cache,target=/root/.cache/pip \
+    python3 -m venv /opt/venv \
+    && /opt/venv/bin/pip3 install -r /tmp/tools-pip.txt \
+    && find /opt/venv -type d -name __pycache__ -prune -exec rm -rf {} + \
+    && find /opt/venv -type f -name '*.a' -delete \
+    && { find /opt/venv -type f -name '*.so' -print0 \
+         | xargs -0 -r strip --strip-unneeded 2>/dev/null || true; } \
+    && rm -f /tmp/tools-pip.txt
 
 # ---------------------------------------------------------------------------
 
@@ -221,52 +248,83 @@ RUN python3 -m venv /opt/venv \
 # ---------------------------------------------------------------------------
 FROM debian:bookworm-slim
 
+ARG OMPIG_SLIM_REF=v0.3.2
+ARG JWT_TOOL_COMMIT=3bc7407cf2222d6a821dcc19c776e5a1b1cb9a9b
+ARG NIKTO_COMMIT=312645d873478a77986627ab1fc8cffe595e85d4
+ARG ENUM4LINUX_COMMIT=0a5b7d48a97bbda648aaf7ace47a9e4f736ef8d7
+ARG EXPLOITDB_COMMIT=37cb0cf60d9e14c27cef988c89ce9dc61fb9210a
+ARG SECLISTS_COMMIT=91d72945791b7f544a88b0a2a96f702fcc9abe79
 ENV DEBIAN_FRONTEND=noninteractive
 
 # Manifest-driven apt install: comments/blank lines stripped, one layer.
+# patator is extracted (not dpkg-installed) because its Debian package depends
+# on the full GUI-capable default-jre merely to provide `keytool`; the image
+# supplies a minimal headless jlink runtime instead. Its other dependencies are
+# explicit in tools-apt.txt, so no dependency is silently dropped.
 COPY sandbox/tools-apt.txt /tmp/
-COPY --from=fetch /debs/ /tmp/debs/
-RUN grep -v '^\s*#' /tmp/tools-apt.txt | grep -v '^\s*$' | tr '\n' ' ' > /tmp/apt.list \
+RUN --mount=type=bind,from=fetch,source=/debs,target=/tmp/debs \
+    grep -v '^\s*#' /tmp/tools-apt.txt | grep -v '^\s*$' | tr '\n' ' ' > /tmp/apt.list \
     && apt-get update \
     && xargs -a /tmp/apt.list apt-get install -y --no-install-recommends \
     && apt-get install -y --no-install-recommends /tmp/debs/*.deb \
-    && rm -rf /var/lib/apt/lists/* /tmp/debs /tmp/apt.list /tmp/tools-apt.txt
+    && (cd /tmp && apt-get download patator) \
+    && mkdir /tmp/patator-pkg \
+    && dpkg-deb -x /tmp/patator_*.deb /tmp/patator-pkg \
+    && install -m 0755 /tmp/patator-pkg/usr/bin/patator /usr/local/bin/patator \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/* /tmp/apt.list /tmp/tools-apt.txt \
+       /tmp/patator_*.deb /tmp/patator-pkg
 
-# Python tools come from the pipbuild venv — no pip in the final image.
+# Python tools come from the pipbuild venv; compilers and headers stay in the
+# disposable build stage.
 # PATH puts /usr/local/bin first so ProjectDiscovery's httpx (copied there
 # below) wins over the pip httpx console script of the same name; venv-only
 # tools (semgrep, netexec, …) still resolve from /opt/venv/bin.
 COPY --from=pipbuild /opt/venv /opt/venv
-ENV PATH="/usr/local/bin:/opt/venv/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
+ENV PATH="/usr/local/bin:/opt/venv/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin" \
+    PYTHONDONTWRITEBYTECODE=1
 
-# jwt_tool is a single-script repo (no packaging): clone + wrapper.
-RUN git clone --depth 1 https://github.com/ticarpi/jwt_tool /opt/jwt_tool \
-    && pip3 install -r /opt/jwt_tool/requirements.txt \
-    && printf '#!/bin/sh\nexec python3 /opt/jwt_tool/jwt_tool.py "$@"\n' > /usr/local/bin/jwt_tool \
-    && chmod +x /usr/local/bin/jwt_tool
+# jwt_tool is a single-script repo (no packaging): pinned archive + venv wrapper.
+RUN mkdir -p /opt/jwt_tool \
+    && curl -fsSL --retry 3 -o /tmp/jwt-tool.tar.gz \
+       "https://github.com/ticarpi/jwt_tool/archive/${JWT_TOOL_COMMIT}.tar.gz" \
+    && tar -xzf /tmp/jwt-tool.tar.gz --strip-components=1 -C /opt/jwt_tool \
+    && rm /tmp/jwt-tool.tar.gz \
+    && /opt/venv/bin/pip3 install -r /opt/jwt_tool/requirements.txt \
+    && printf '#!/bin/sh\nexec /opt/venv/bin/python3 /opt/jwt_tool/jwt_tool.py "$@"\n' > /usr/local/bin/jwt_tool \
+    && chmod +x /usr/local/bin/jwt_tool \
+    && find /opt/venv -type d -name __pycache__ -prune -exec rm -rf {} +
 
 # tempmail — disposable-inbox CLI (mail.tm / tempmail.lol / driftz.net).
 COPY sandbox/tempmail.py /usr/local/bin/tempmail
 RUN chmod 755 /usr/local/bin/tempmail
 
 # nikto (perl), enum4linux (perl), exploitdb (searchsploit + CSV db).
-RUN git clone --depth 1 https://github.com/sullo/nikto /opt/nikto \
-    && printf '#!/bin/sh\nexec perl /opt/nikto/program/nikto.pl "$@"\n' > /usr/local/bin/nikto \
-    && chmod +x /usr/local/bin/nikto \
-    && git clone --depth 1 https://github.com/CiscoCXSecurity/enum4linux /opt/enum4linux \
-    && printf '#!/bin/sh\nexec perl /opt/enum4linux/enum4linux.pl "$@"\n' > /usr/local/bin/enum4linux \
-    && chmod +x /usr/local/bin/enum4linux \
-    && git clone --depth 1 https://gitlab.com/exploit-database/exploitdb /opt/exploitdb \
-    && ln -sf /opt/exploitdb/searchsploit /usr/local/bin/searchsploit \
-    && printf 'files_array[0]="/opt/exploitdb/files_exploits.csv"\npath_array[0]="/opt/exploitdb"\ngitpath="/opt/exploitdb"\n' > /etc/searchsploit.rc
+# Pinned archives keep the image reproducible and avoid shipping git metadata.
+RUN set -e; \
+    fetch_repo() { \
+      mkdir -p "$2"; \
+      curl -fsSL --retry 3 -o /tmp/repo.tar.gz "$1"; \
+      tar -xzf /tmp/repo.tar.gz --strip-components=1 -C "$2"; \
+      rm /tmp/repo.tar.gz; \
+    }; \
+    fetch_repo "https://github.com/sullo/nikto/archive/${NIKTO_COMMIT}.tar.gz" /opt/nikto; \
+    printf '#!/bin/sh\nexec perl /opt/nikto/program/nikto.pl "$@"\n' > /usr/local/bin/nikto; \
+    chmod +x /usr/local/bin/nikto; \
+    fetch_repo "https://github.com/CiscoCXSecurity/enum4linux/archive/${ENUM4LINUX_COMMIT}.tar.gz" /opt/enum4linux; \
+    printf '#!/bin/sh\nexec perl /opt/enum4linux/enum4linux.pl "$@"\n' > /usr/local/bin/enum4linux; \
+    chmod +x /usr/local/bin/enum4linux; \
+    fetch_repo "https://gitlab.com/exploit-database/exploitdb/-/archive/${EXPLOITDB_COMMIT}/exploitdb-${EXPLOITDB_COMMIT}.tar.gz" /opt/exploitdb; \
+    ln -sf /opt/exploitdb/searchsploit /usr/local/bin/searchsploit; \
+    printf 'files_array[0]="/opt/exploitdb/files_exploits.csv"\npath_array[0]="/opt/exploitdb"\ngitpath="/opt/exploitdb"\n' > /etc/searchsploit.rc
 
 # Wordlists (SecLists subsets) for gobuster/feroxbuster/ffuf.
 RUN mkdir -p /opt/wordlists /usr/share/wordlists/dirb /usr/share/wordlists/dns; \
     dl() { curl -fSL --retry 3 -o "/opt/wordlists/$1" "$2"; }; \
-    dl common.txt                    https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/Web-Content/common.txt; \
-    dl raft-small-directories.txt    https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/Web-Content/raft-small-directories.txt; \
-    dl raft-small-words.txt          https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/Web-Content/raft-small-words.txt; \
-    dl subdomains-top1million-5000.txt https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/DNS/subdomains-top1million-5000.txt; \
+    dl common.txt                    https://raw.githubusercontent.com/danielmiessler/SecLists/${SECLISTS_COMMIT}/Discovery/Web-Content/common.txt; \
+    dl raft-small-directories.txt    https://raw.githubusercontent.com/danielmiessler/SecLists/${SECLISTS_COMMIT}/Discovery/Web-Content/raft-small-directories.txt; \
+    dl raft-small-words.txt          https://raw.githubusercontent.com/danielmiessler/SecLists/${SECLISTS_COMMIT}/Discovery/Web-Content/raft-small-words.txt; \
+    dl subdomains-top1million-5000.txt https://raw.githubusercontent.com/danielmiessler/SecLists/${SECLISTS_COMMIT}/Discovery/DNS/subdomains-top1million-5000.txt; \
     ln -sf /opt/wordlists/common.txt /usr/share/wordlists/dirb/common.txt; \
     ln -sf /opt/wordlists/subdomains-top1million-5000.txt /usr/share/wordlists/dns/subdomains-top1million-5000.txt; \
     for f in /opt/wordlists/*.txt; do ln -sf "$f" "/usr/share/wordlists/$(basename "$f")"; done
@@ -277,10 +335,13 @@ COPY --from=fetch /out/ /usr/local/bin/
 COPY --from=gobuild /out/ /usr/local/bin/
 COPY --from=wpscan /var/lib/gems /var/lib/gems
 COPY --from=wpscan /usr/local/bin/ /usr/local/bin/
+COPY --from=jre-build /jre /opt/zoro-jre
+RUN ln -sf /opt/zoro-jre/bin/java /usr/local/bin/java \
+    && ln -sf /opt/zoro-jre/bin/keytool /usr/local/bin/keytool
 
 # --- zoro bake: harness binary + plugin + baked agent config ----------------
 RUN groupadd -r agent && useradd -m -g agent -d /home/agent agent
-COPY --from=ompig-build /out/ompig-slim /usr/local/bin/ompig-slim
+COPY --from=ompig-fetch /out/ompig-slim /usr/local/bin/ompig-slim
 COPY --from=zoro-build /out/zoro /opt/zoro/zoro
 COPY internal/prompt/assets/agents/ /home/agent/.pi/agent/agents/
 COPY internal/prompt/assets/themes/pentest-red.json /home/agent/.pi/agent/themes/pentest-red.json
@@ -290,6 +351,13 @@ RUN chmod 755 /usr/local/bin/zoro-entrypoint /opt/zoro/zoro /usr/local/bin/ompig
     && printf '{"enabled": true}\n' > /home/agent/.pi/agent/subagents.json \
     && HOME=/home/agent ompig-slim install /opt/zoro/zoro \
     && chown -R agent:agent /home/agent /workspace /tmp/zoro-scratch
+
+# Labels live after the filesystem mutations so metadata-only updates do not
+# invalidate the expensive toolchain layers.
+LABEL org.opencontainers.image.title="zoro" \
+      org.opencontainers.image.description="Containerized ompig-slim adversarial security-testing harness" \
+      org.opencontainers.image.source="https://github.com/tmih06/zoro" \
+      com.zoro.ompig-slim-ref="${OMPIG_SLIM_REF}"
 
 USER agent
 ENV HOME=/home/agent

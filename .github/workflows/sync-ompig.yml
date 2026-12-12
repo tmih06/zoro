@@ -20,9 +20,9 @@ name: sync-ompig-slim
 #      zoro release exists yet), rewrite every pin + the plugin Version via
 #      scripts/bump-ompig.sh.
 #   3. Verify against the *new* ompig-slim before anything is published:
-#      build it, stage its SDK, run tests/vet/validate/smoke, and build the
-#      amd64 image + in-image checks. Failure here publishes nothing and
-#      leaves master untouched.
+#      download its checksummed release artifact, stage its SDK, run
+#      tests/vet/validate/smoke, and build the amd64 image + in-image checks.
+#      Failure here publishes nothing and leaves master untouched.
 #   4. Commit the bump to master and tag v<zoro-version>. Pushes made with
 #      GITHUB_TOKEN do not trigger other workflows, so the full CI workflow
 #      is dispatched on the bump commit and watched; only then are
@@ -271,26 +271,14 @@ jobs:
         with:
           go-version: "1.27"
 
-      - name: Build target ompig-slim (SDK staging + validation binary)
+      - name: Download target ompig-slim release (SDK staging + validation binary)
         if: steps.decide.outputs.has_update == 'true' && steps.decide.outputs.mode == 'sync'
         env:
           TARGET: ${{ steps.decide.outputs.target }}
-          BASE: ${{ steps.decide.outputs.base }}
         run: |
           set -euo pipefail
-          git clone --depth 1 --branch "$TARGET" \
-            "https://github.com/${UPSTREAM_REPO}.git" "$RUNNER_TEMP/ompig-slim"
-          cd "$RUNNER_TEMP/ompig-slim"
-          bash scripts/bootstrap-vendor.sh
-          CGO_ENABLED=0 go build -mod=vendor -trimpath -ldflags="-s -w" \
-            -o "$RUNNER_TEMP/ompig-slim-bin" ./cmd/ompig-slim
-          version="$("$RUNNER_TEMP/ompig-slim-bin" --version)"
-          echo "built ompig-slim $version from $TARGET"
-          test "$version" = "$BASE"
-          mkdir -p "$RUNNER_TEMP/pighome"
-          PIG_HOME="$RUNNER_TEMP/pighome" HOME="$RUNNER_TEMP/pighome" \
-            "$RUNNER_TEMP/ompig-slim-bin" extension init "$RUNNER_TEMP/scaffold" >/dev/null
-          ls "$RUNNER_TEMP"/pighome/state/pigsdk/sdk-*/go.mod
+          scripts/fetch-ompig-release.sh "$TARGET" amd64 \
+            "$RUNNER_TEMP/ompig-slim-bin" "$RUNNER_TEMP/pighome"
 
       - name: Unit tests + vet (against target SDK)
         if: steps.decide.outputs.has_update == 'true' && steps.decide.outputs.mode == 'sync'
@@ -325,7 +313,7 @@ jobs:
           docker buildx build --platform linux/amd64 --load \
             -t zoro:sync-check \
             --cache-from type=gha --cache-to type=gha,mode=max .
-          version="$(docker run --rm zoro:sync-check --version)"
+          version="$(docker run --rm -e PIG_VERSION_FORMAT=harness zoro:sync-check --version)"
           echo "ompig-slim in image: $version"
           test "$version" = "$BASE"
           docker run --rm zoro:sync-check install /opt/zoro/zoro --validate-only --json > /tmp/validate.json
