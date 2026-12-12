@@ -32,7 +32,22 @@ wfuzz
 sqlmap
 medusa
 ncrack
-patator
+# patator itself is extracted from its Debian package in the Dockerfile so the
+# image can use a small purpose-built headless Java runtime instead of Debian's
+# full default-jre dependency chain; these are its remaining Debian dependencies.
+ldap-utils
+python3-psycopg2
+python3-ajpy
+python3-dnspython
+python3-impacket
+python3-ipy
+python3-mysqldb
+python3-openssl
+python3-paramiko
+python3-pyasn1
+python3-pycryptodome
+python3-pycurl
+python3-pysnmp4
 
 # --- credentials / cracking ---
 hydra
@@ -50,8 +65,6 @@ foremost
 # --- runtime / scripting ---
 util-linux
 python3
-python3-pip
-python3-venv
 ruby
 perl
 git

@@ -69,7 +69,7 @@ offer_image_update() {
 }
 
 if [[ "$build" == "1" ]]; then
-  echo "zoro: building image $IMAGE (ompig-slim v0.3.0 + zoro plugin + pentest tools)…" >&2
+  echo "zoro: building image $IMAGE (ompig-slim v0.3.2 + zoro plugin + pentest tools)…" >&2
   docker build -t "$IMAGE" "$SCRIPT_DIR"
 elif ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
   echo "zoro: pulling $IMAGE …" >&2

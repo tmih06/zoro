@@ -17,7 +17,7 @@ import (
 )
 
 // Version is the zoro plugin version (release workflow greps it here).
-const Version = "0.1.0"
+const Version = "0.3.2-zoro.1"
 
 // --- finding class ----------------------------------------------------------
 

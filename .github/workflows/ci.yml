@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 env:
-  OMPIG_REF: v0.3.0
+  OMPIG_REF: v0.3.2
 
 jobs:
   check:
@@ -25,20 +25,11 @@ jobs:
         with:
           go-version: "1.27"
 
-      - name: Build pinned ompig-slim (SDK staging + validation binary)
+      - name: Download pinned ompig-slim release (SDK staging + validation binary)
         run: |
           set -euo pipefail
-          git clone --depth 1 --branch "$OMPIG_REF" \
-            https://github.com/tmih06/ompig-slim.git "$RUNNER_TEMP/ompig-slim"
-          cd "$RUNNER_TEMP/ompig-slim"
-          bash scripts/bootstrap-vendor.sh
-          CGO_ENABLED=0 go build -mod=vendor -trimpath -ldflags="-s -w" \
-            -o "$RUNNER_TEMP/ompig-slim-bin" ./cmd/ompig-slim
-          "$RUNNER_TEMP/ompig-slim-bin" --version
-          mkdir -p "$RUNNER_TEMP/pighome"
-          PIG_HOME="$RUNNER_TEMP/pighome" HOME="$RUNNER_TEMP/pighome" \
-            "$RUNNER_TEMP/ompig-slim-bin" extension init "$RUNNER_TEMP/scaffold" >/dev/null
-          ls "$RUNNER_TEMP"/pighome/state/pigsdk/sdk-*/go.mod
+          scripts/fetch-ompig-release.sh "$OMPIG_REF" amd64 \
+            "$RUNNER_TEMP/ompig-slim-bin" "$RUNNER_TEMP/pighome"
 
       - name: Unit tests
         env:
@@ -80,7 +71,7 @@ jobs:
         run: |
           set -euo pipefail
           # Image ENTRYPOINT already execs ompig-slim; pass only its args.
-          version="$(docker run --rm zoro:ci --version)"
+          version="$(docker run --rm -e PIG_VERSION_FORMAT=harness zoro:ci --version)"
           echo "ompig-slim in image: $version"
           test "$version" = "${OMPIG_REF#v}"
 
@@ -108,12 +99,14 @@ jobs:
                      hydra john medusa ncrack patator wfuzz gobuster dirsearch nikto \
                      searchsploit enum4linux nxc enum4linux-ng smbmap jwt_tool paramspider \
                      wpscan masscan rustscan binwalk steghide exiftool foremost onesixtyone \
-                     arp-scan nbtscan proxychains4 tor socat python3 git jq curl wget openssl tempmail; do
+                     arp-scan nbtscan proxychains4 tor socat python3 git jq curl wget openssl tempmail keytool; do
               command -v "$t" >/dev/null || { echo "MISSING: $t"; exit 1; }
             done
             echo "all tools present"
             test "$(command -v httpx)" = "/usr/local/bin/httpx"
             echo "httpx resolves to ProjectDiscovery build"
+            semgrep --version >/dev/null
+            echo "semgrep executes"
           '
 
       - name: Baked agent config
