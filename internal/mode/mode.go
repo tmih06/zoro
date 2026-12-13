@@ -297,4 +297,5 @@ var ToolNames = []string{
 	"record_degradation", "list_degradation",
 	"register_egress", "list_egress",
 	"totp",
+	"run_specialist",
 }

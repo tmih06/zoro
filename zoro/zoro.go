@@ -281,35 +281,65 @@ func installAssets(b session.BoundScope) {
 	if b.Scope.Child {
 		return
 	}
+	_ = InstallAssets()
+}
+
+// InstallAssets installs zoro-managed agent, skill, theme, and subagent
+// enablement files into ompig-slim's agent directory. The container entrypoint
+// calls this before the harness starts because ompig-slim snapshots typed
+// subagent definitions while constructing each session; it also migrates
+// existing zoro-home volumes.
+func InstallAssets() error {
 	agentDir := session.AgentDir()
+	if abs, err := filepath.Abs(agentDir); err == nil {
+		agentDir = abs
+	}
+	var firstErr error
+	remember := func(err error) {
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+
 	// Specialist agents are zoro-managed assets; refresh them so installations
 	// do not keep stale, tool-bloated frontmatter from older releases.
 	if entries, err := prompt.AgentsFS.ReadDir("assets/agents"); err == nil {
 		destDir := filepath.Join(agentDir, "agents")
-		_ = os.MkdirAll(destDir, 0o755)
+		remember(os.MkdirAll(destDir, 0o755))
 		for _, e := range entries {
 			if e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {
 				continue
 			}
 			data, err := prompt.AgentsFS.ReadFile("assets/agents/" + e.Name())
 			if err == nil {
-				_ = os.WriteFile(filepath.Join(destDir, e.Name()), data, 0o644)
+				remember(writeFileIfChanged(filepath.Join(destDir, e.Name()), data, 0o644))
 			}
 		}
+	} else {
+		remember(err)
 	}
-	// Native on-demand skill bundle.
-	_ = prompt.WriteSkillBundle(filepath.Join(agentDir, "skills", prompt.SkillName))
-	// Theme.
+
+	remember(prompt.WriteSkillBundle(filepath.Join(agentDir, "skills", prompt.SkillName)))
 	if len(prompt.ThemeBytes) > 0 {
 		destDir := filepath.Join(agentDir, "themes")
-		_ = os.MkdirAll(destDir, 0o755)
-		dest := filepath.Join(destDir, "pentest-red.json")
-		_ = os.WriteFile(dest, prompt.ThemeBytes, 0o644)
+		remember(os.MkdirAll(destDir, 0o755))
+		remember(writeFileIfChanged(filepath.Join(destDir, "pentest-red.json"), prompt.ThemeBytes, 0o644))
 	}
-	// Subagents on (only when the settings file does not exist yet).
+
 	settingsPath := filepath.Join(agentDir, "subagents.json")
 	if _, err := os.Stat(settingsPath); err != nil {
-		_ = os.MkdirAll(agentDir, 0o755)
-		_ = os.WriteFile(settingsPath, []byte("{\"enabled\": true}\n"), 0o644)
+		remember(os.MkdirAll(agentDir, 0o755))
+		remember(writeFileIfChanged(settingsPath, []byte("{\"enabled\": true}\n"), 0o644))
 	}
+	return firstErr
+}
+
+func writeFileIfChanged(path string, data []byte, mode os.FileMode) error {
+	if existing, err := os.ReadFile(path); err == nil && string(existing) == string(data) {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, mode)
 }

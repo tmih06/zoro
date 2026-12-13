@@ -6,9 +6,9 @@
 #
 # Build:
 #   docker build -t zoro:latest .
-#   docker build --build-arg OMPIG_SLIM_REF=v0.3.2 -t zoro:latest .   # bump harness
+#   docker build --build-arg OMPIG_SLIM_REF=v0.3.3-beta.776 -t zoro:latest .   # bump harness
 #
-# OMPIG_SLIM_REF defaults to v0.3.2 — the latest ompig-slim release.
+# OMPIG_SLIM_REF defaults to v0.3.3-beta.776 — the pinned ompig-slim pre-release.
 # The image consumes that release's official checksum-verified artifact
 # instead of rebuilding ompig-slim from source; the zoro extension is then
 # built against the SDK staged by the exact same binary.
@@ -19,7 +19,7 @@
 # ---------------------------------------------------------------------------
 FROM debian:bookworm-slim AS ompig-fetch
 SHELL ["/bin/bash", "-c"]
-ARG OMPIG_SLIM_REF=v0.3.2
+ARG OMPIG_SLIM_REF=v0.3.3-beta.776
 ARG TARGETARCH
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
@@ -248,7 +248,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 # ---------------------------------------------------------------------------
 FROM debian:bookworm-slim
 
-ARG OMPIG_SLIM_REF=v0.3.2
+ARG OMPIG_SLIM_REF=v0.3.3-beta.776
 ARG JWT_TOOL_COMMIT=3bc7407cf2222d6a821dcc19c776e5a1b1cb9a9b
 ARG NIKTO_COMMIT=312645d873478a77986627ab1fc8cffe595e85d4
 ARG ENUM4LINUX_COMMIT=0a5b7d48a97bbda648aaf7ace47a9e4f736ef8d7
@@ -343,12 +343,10 @@ RUN ln -sf /opt/zoro-jre/bin/java /usr/local/bin/java \
 RUN groupadd -r agent && useradd -m -g agent -d /home/agent agent
 COPY --from=ompig-fetch /out/ompig-slim /usr/local/bin/ompig-slim
 COPY --from=zoro-build /out/zoro /opt/zoro/zoro
-COPY internal/prompt/assets/agents/ /home/agent/.pi/agent/agents/
-COPY internal/prompt/assets/themes/pentest-red.json /home/agent/.pi/agent/themes/pentest-red.json
 COPY docker/zoro-entrypoint.sh /usr/local/bin/zoro-entrypoint
 RUN chmod 755 /usr/local/bin/zoro-entrypoint /opt/zoro/zoro /usr/local/bin/ompig-slim \
     && mkdir -p /workspace /tmp/zoro-scratch \
-    && printf '{"enabled": true}\n' > /home/agent/.pi/agent/subagents.json \
+    && HOME=/home/agent /opt/zoro/zoro --install-assets \
     && HOME=/home/agent ompig-slim install /opt/zoro/zoro \
     && chown -R agent:agent /home/agent /workspace /tmp/zoro-scratch
 

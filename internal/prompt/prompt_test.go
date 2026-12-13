@@ -11,7 +11,7 @@ import (
 
 func TestPromptBuildAndSkills(t *testing.T) {
 	p := BuildSystemPrompt(PromptOptions{})
-	for _, want := range []string{"YOU ARE THE ROOT AGENT", "AUTHORIZED TARGETS:", "operator names the target", "deferred `zoro` tool namespace", "SubagentWorkflow", "agentType:'pentest-recon'", "zoro-pentest"} {
+	for _, want := range []string{"YOU ARE THE ROOT AGENT", "AUTHORIZED TARGETS:", "operator names the target", "deferred `zoro` tool namespace", "new_subagent", "run_specialist", "agent_type:\"pentest-recon\"", "zoro-pentest"} {
 		if !strings.Contains(p, want) {
 			t.Errorf("prompt missing %q", want)
 		}
@@ -71,6 +71,18 @@ func TestSpecialistAgentsSelectOnlyNeededZoroTools(t *testing.T) {
 		}
 		if !strings.Contains(text, "codemode") || !strings.Contains(text, "already declared") {
 			t.Fatalf("%s does not retain native deferred-tool access", entry.Name())
+		}
+	}
+}
+
+func TestSpecialistNamesComeFromAgentAssets(t *testing.T) {
+	names := SpecialistNames()
+	if len(names) != 6 {
+		t.Fatalf("specialist count: %d (%v)", len(names), names)
+	}
+	for _, name := range names {
+		if !strings.HasPrefix(name, "pentest-") {
+			t.Fatalf("bad specialist name %q in %v", name, names)
 		}
 	}
 }

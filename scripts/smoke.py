@@ -32,8 +32,6 @@ def registered_zoro_tools(binary, zoro_bin):
 
 
 ZORO_TOOLS = set()
-
-
 class ModelServer(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     stage = 0
@@ -43,8 +41,10 @@ class ModelServer(http.server.BaseHTTPRequestHandler):
     offered_count = 0
     zoro_direct_count = -1
     specialist_seen = False
+    specialist_count = 0
     specialist_tools = set()
     specialist_has_skill = False
+    specialist_result = ""
     lock = threading.Lock()
 
     def log_message(self, *_):
@@ -63,6 +63,7 @@ class ModelServer(http.server.BaseHTTPRequestHandler):
         if is_specialist:
             with type(self).lock:
                 type(self).specialist_seen = True
+                type(self).specialist_count += 1
                 type(self).specialist_tools = offered
                 type(self).specialist_has_skill = "zoro-pentest" in system_text
             delta, reason = {"role": "assistant", "content": "RECON_SPECIALIST_OK"}, "stop"
@@ -92,9 +93,11 @@ class ModelServer(http.server.BaseHTTPRequestHandler):
                 type(self).failure = "ompig-slim base prompt was replaced instead of overlaid"
             if "zoro-pentest" not in system_text:
                 type(self).failure = "zoro-pentest native skill missing from prompt"
-            for tool in ("read", "bash", "codemode", "tool_search"):
+            for tool in ("read", "bash", "codemode", "tool_search", "new_subagent"):
                 if tool not in offered:
                     type(self).failure = f"native tool {tool} not offered after /zoro: {sorted(offered)[:20]}"
+            if "SubagentWorkflow" in offered:
+                type(self).failure = "legacy SubagentWorkflow is still directly declared"
             zoro_direct = sorted(offered & ZORO_TOOLS)
             if zoro_direct:
                 type(self).failure = f"deferred zoro tools directly declared: {zoro_direct}"
@@ -175,11 +178,20 @@ class ModelServer(http.server.BaseHTTPRequestHandler):
         elif stage == 9:
             if "Scan finished" not in last:
                 type(self).failure = f"finish_scan did not succeed: {last[:400]}"
-            script = "export const meta={name:'recon',description:'Map attack surface'}; return await agent('Recon target.example', {label:'recon', agentType:'pentest-recon'});"
-            delta, reason = self.tool("SubagentWorkflow", {"script": script})
+            def specialist_args(label):
+                return {
+                    "agent_type": "pentest-recon",
+                    "prompt": f"Recon target.example branch {label}",
+                    "description": f"Map attack surface {label}",
+                }
+            one = json.dumps(specialist_args("one"), separators=(",", ":"))
+            two = json.dumps(specialist_args("two"), separators=(",", ":"))
+            script = "const [one,two] = await Promise.all([tools.run_specialist(" + one + "),tools.run_specialist(" + two + ")]); return one + '\\n' + two;"
+            delta, reason = self.codemode(script)
         else:
-            if "workflow" not in last.lower() and "recon" not in last.lower():
-                type(self).failure = f"specialist workflow did not start: {last[:400]}"
+            type(self).specialist_result = last[:800]
+            if last.count("RECON_SPECIALIST_OK") < 2:
+                type(self).failure = f"parallel specialist results missing: {last[:400]}"
             delta, reason = {"role": "assistant", "content": "ZORO_SMOKE_OK"}, "stop"
         chunks = [
             {"id": "zoro-smoke", "object": "chat.completion.chunk", "created": 0, "model": "zoro-smoke",
@@ -208,24 +220,12 @@ def main():
     binary = pathlib.Path(sys.argv[1]).resolve()
     zoro_bin = pathlib.Path(sys.argv[2]).resolve()
     ZORO_TOOLS.update(registered_zoro_tools(binary, zoro_bin))
-    if len(ZORO_TOOLS) != 42:
-        raise RuntimeError(f"expected 42 deferred zoro tools from validation, got {len(ZORO_TOOLS)}")
+    if len(ZORO_TOOLS) != 43:
+        raise RuntimeError(f"expected 43 deferred zoro tools from validation, got {len(ZORO_TOOLS)}")
     with tempfile.TemporaryDirectory(prefix="zoro-smoke-") as directory:
         root = pathlib.Path(directory)
         agent_dir = root / "agent"
         agent_dir.mkdir()
-        # Production images bake these files before ompig-slim builds its
-        # subagent registry. Mirror that for the temp HOME used here.
-        for source in (
-            pathlib.Path(__file__).resolve().parents[1] / "internal" / "prompt" / "assets" / "agents",
-            pathlib.Path.home() / ".pi" / "agent" / "agents",
-        ):
-            if source.is_dir() and any(source.glob("pentest-*.md")):
-                target = agent_dir / "agents"
-                target.mkdir(exist_ok=True)
-                for agent_file in source.glob("pentest-*.md"):
-                    (target / agent_file.name).write_text(agent_file.read_text())
-                break
         (root / ".pi").mkdir()
         (root / ".pi" / "subagents.json").write_text(json.dumps({"enabled": True}))
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), ModelServer)
@@ -240,11 +240,14 @@ def main():
                 "models": [{"id": "zoro-smoke"}],
             }}}))
             (agent_dir / "settings.json").write_text(json.dumps(
-                {"quietStartup": True, "enableInstallTelemetry": False, "extensionsAutoUpgrade": False}))
+                {"quietStartup": True, "enableInstallTelemetry": False, "extensionsAutoUpgrade": False, "defaultProvider": "zoro-smoke", "defaultModel": "zoro-smoke"}))
             env = {k: v for k, v in os.environ.items() if not k.endswith(("_API_KEY", "_AUTH_TOKEN", "_OAUTH_TOKEN"))}
             env.update(HOME=str(root), PIG_HOME=str(root / "library"),
                        OMPIG_SLIM_CODING_AGENT_DIR=str(agent_dir),
                        PI_OFFLINE="1", PI_TELEMETRY="0", PI_SKIP_VERSION_CHECK="1")
+            install = subprocess.run([str(zoro_bin), "--install-assets"], env=env, capture_output=True, text=True)
+            if install.returncode != 0:
+                raise RuntimeError("zoro asset installation failed: " + install.stderr[-1000:])
             proc = subprocess.Popen(
                 [str(binary), "--provider", "zoro-smoke", "--model", "zoro-smoke",
                  "--extension", str(zoro_bin), "--mode", "rpc", "--offline",
@@ -306,8 +309,10 @@ def main():
                 time.sleep(0.25)
             expected_child_zoro = {"fetch_url", "scan", "record_coverage", "create_note", "record_artifact", "save_threat_model", "amend_threat_model"}
             actual_child_zoro = ModelServer.specialist_tools & ZORO_TOOLS
-            if not ModelServer.specialist_seen:
-                ModelServer.failure = "pentest-recon workflow child never reached the model"
+            if ModelServer.specialist_count != 2:
+                ModelServer.failure = f"expected 2 pentest-recon children, got {ModelServer.specialist_count}; result=" + ModelServer.specialist_result
+            elif not ModelServer.specialist_seen:
+                ModelServer.failure = "pentest-recon workflow child never reached the model; result=" + ModelServer.specialist_result
             elif actual_child_zoro != expected_child_zoro or not ModelServer.specialist_has_skill:
                 ModelServer.failure = f"specialist loadout/skill mismatch: zoro={sorted(actual_child_zoro)} skill={ModelServer.specialist_has_skill}"
 
@@ -330,7 +335,7 @@ def main():
                 raise SystemExit(1)
             print(
                 "zoro smoke: /zoro overlay, native tool retention, tool_search/codemode deferred access, "
-                "egress guard, finish gate, report filing, specialist workflow, final report: OK "
+                "egress guard, finish gate, report filing, parallel specialist delegation, final report: OK "
                 f"(system_prompt={ModelServer.prompt_chars} chars, direct_tools={ModelServer.offered_count}, "
                 f"zoro_direct={ModelServer.zoro_direct_count})"
             )

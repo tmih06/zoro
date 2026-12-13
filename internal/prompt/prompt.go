@@ -78,6 +78,32 @@ func stripFrontmatter(content string) string {
 	return strings.TrimLeft(content[loc[1]:], "\n")
 }
 
+// SpecialistNames returns the embedded pentest agent type names in stable
+// filename order. The agent markdown remains the single source for each type's
+// prompt and scoped tool selectors.
+func SpecialistNames() []string {
+	entries, err := AgentsFS.ReadDir("assets/agents")
+	if err != nil {
+		return nil
+	}
+	out := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
+			continue
+		}
+		data, err := AgentsFS.ReadFile("assets/agents/" + entry.Name())
+		if err != nil {
+			continue
+		}
+		name, _ := parseFrontmatter(string(data))
+		if name == "" {
+			name = strings.TrimSuffix(entry.Name(), ".md")
+		}
+		out = append(out, name)
+	}
+	return out
+}
+
 // ListSkills returns every embedded methodology reference.
 func ListSkills() []SkillMeta {
 	var out []SkillMeta

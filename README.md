@@ -13,7 +13,7 @@ Zoro is container-first: **the harness itself lives in the container**, so no ho
 ```
 host                                  zoro:latest container
 ────                                  ─────────────────────
-./run.sh  ──docker run -it──►  ompig-slim (pinned v0.3.2, baked)
+./run.sh  ──docker run -it──►  ompig-slim (pinned v0.3.3-beta.776, baked)
   mounts $PWD at /workspace      zoro plugin (Go, pre-installed)
   ~/.pi in zoro-home volume      pentest toolchain (nmap, nuclei, …)
                                  /zoro <target>  →  scan starts here
@@ -21,7 +21,7 @@ host                                  zoro:latest container
 
 The image is baked with:
 
-- the **official checksum-verified ompig-slim release binary** for the pinned ref (`OMPIG_SLIM_REF`, default **`v0.3.2`**),
+- the **official checksum-verified ompig-slim release binary** for the pinned ref (`OMPIG_SLIM_REF`, default **`v0.3.3-beta.776`**),
 - the **zoro plugin binary** built against the SDK staged by that exact release binary,
 - the **full pentest toolchain** (ProjectDiscovery suite, sqlmap, ffuf, hydra, impacket, NetExec, semgrep, trivy, …),
 - managed agent config: refreshed `pentest-*` specialist definitions, the `zoro-pentest` skill bundle, subagents enabled, and the `pentest-red` theme.
@@ -32,10 +32,10 @@ The remastered extension follows ompig-slim's tool-selection model instead of sh
 
 - **0 zoro tools are directly declared** when `/zoro` activates. The previous design exposed 47 zoro tools at once.
 - Zoro tools are registered in a deferred `zoro` namespace. They remain callable through `codemode` (`await tools.create_note({ ... })`) and discoverable through `tool_search` when a model wants a narrow direct loadout.
-- Native `read`, `bash`, `grep`, `find`, `edit`, `write`, `web_search`, `todo`, and `codemode` remain active. Zoro no longer disables them or duplicates them.
-- Measured first-turn system prompt fell from **102,333 chars to 13,974 chars**; the zoro overlay itself is ~4 KB because methodology moved behind the skill index.
-- Measured declared tools fell from **52 to 16**, and all 16 are native/orchestration tools; zoro-specific direct declarations fell from 47 to 0.
-- Specialist agents declare 7 native tools plus at most 10 role-specific `ext:zoro/...` tools; the previous definitions carried up to 31 tools per child agent. They are invoked through ompig-slim `SubagentWorkflow` because the direct `Agent` schema only exposes generic roles.
+- Native `read`, `bash`, `grep`, `find`, `edit`, `write`, `web_search`, `todo`, `new_subagent`, and `codemode` remain active. Zoro no longer disables them or duplicates them.
+- Measured first-turn system prompt fell from **102,333 chars to 13,920 chars**; the zoro overlay itself is ~4 KB because methodology moved behind the skill index.
+- Measured declared tools fell from **52 to 15**, and all 15 are native/orchestration tools; zoro-specific direct declarations fell from 47 to 0.
+- Specialist agents declare 7 native tools plus at most 10 role-specific `ext:zoro/...` tools; the previous definitions carried up to 31 tools per child agent. They are invoked through zoro's one deferred `run_specialist` bridge because ompig-slim v0.3.3 removed `SubagentWorkflow` and `new_subagent` roles cannot carry typed agents' `ext:zoro/...` selectors.
 - Methodology is still embedded and complete, but it is installed as one native `zoro-pentest` skill with per-topic references loaded just-in-time.
 
 The trade-off is intentional: the model uses one extra `codemode` hop for scan-state tools, while ordinary coding/research work stays on ompig-slim's cheaper native paths and the prompt stays small.
@@ -65,7 +65,7 @@ Scan depth selects the matching `scan_modes` reference: `quick`, `standard` (def
 
 On activation zoro adds its compact prompt section, exposes the `zoro-pentest` skill, activates `codemode`/`tool_search` if needed, switches to the `pentest-red` theme, shows a `◆ ZORO v<version>` status segment, and names the session `pentest: <target>`. The first prompt after activation becomes the scan target; an interrupted scan resumes in place.
 
-## Deferred zoro tools (42)
+## Deferred zoro tools (43)
 
 These tools supply capabilities ompig-slim does not already have. They are intentionally **not** direct declarations; call them from `codemode` or load a small subset with `tool_search`.
 
@@ -88,13 +88,14 @@ These tools supply capabilities ompig-slim does not already have. They are inten
 | `register_egress` / `list_egress` | Declare approved third-party egress endpoints |
 | `totp` | Generate MFA tokens |
 | `verify_sqli` / `verify_ssti` / `verify_path_traversal` / `verify_timing` / `diff_probe` | Controlled exploit verification using baseline-vs-probe differentials |
+| `run_specialist` | Typed specialist delegation over ompig-slim's native subagent RPC; waits for exact fan-in results |
 | `finish_scan` | Close the scan, write `final-report.json/.md/.sarif` |
 
 Removed duplicates/dead weight: `think`, `thought`, `load_skill`, `python`, and `login_and_save_session`. Native reasoning, skills, shell execution, and login-via-curl already cover those paths. `fetch_url` remains because ompig-slim's URL-capable `read` cannot enforce zoro's no-redirect SSRF policy; in pentest mode zoro blocks the `read` URL branch and routes URL content through this guarded tool instead.
 
 ## Agents
 
-Native ompig-slim subagent types, spawned through `SubagentWorkflow` with `agentType`, all sharing the scan-state store. The direct `Agent` tool is intentionally not the specialist path because ompig-slim exposes only generic role-based agents through it:
+Native ompig-slim typed subagents, all sharing the scan-state store. ompig-slim v0.3.3's `new_subagent` remains the right path for generic helper work, but it cannot select these typed agent definitions or preserve their `ext:zoro/...` tool selectors. Zoro therefore exposes exactly one delegation bridge, deferred `run_specialist`, implemented over ompig-slim's native cross-extension subagent RPC rather than a parallel runtime:
 
 | Agent | Role |
 | --- | --- |
@@ -108,10 +109,14 @@ Native ompig-slim subagent types, spawned through `SubagentWorkflow` with `agent
 Minimal specialist invocation:
 
 ```js
-SubagentWorkflow({
-  script: "export const meta={name:'recon',description:'Map attack surface'}; return await agent('Recon target.example', {label:'recon', agentType:'pentest-recon'});"
-})
+return await tools.run_specialist({
+  agent_type: "pentest-recon",
+  prompt: "Recon target.example",
+  description: "Map attack surface",
+});
 ```
+
+For independent branches, use ompig-slim v0.3.3's codemode fan-out/fan-in shape: `await Promise.all([tools.run_specialist(...), tools.run_specialist(...)])`. Each branch returns the specialist's exact result.
 
 Each agent declares `[bash, read, grep, find, web_search, todo, codemode]` plus explicit `ext:zoro/<tool>` selectors for only the zoro tools its role needs. The selector boundary matters: ompig-slim child sessions would otherwise inherit and declare every extension tool. Current specialist loadouts are 12-17 tools total instead of up to 31. Agent bodies call the selected tools directly and point to only the relevant methodology reference.
 
@@ -152,14 +157,14 @@ Pentest mode still blocks zoro tools while inactive, destructive shell commands,
 
 ```
 run.sh                  host entrypoint: pull image, docker run, attach
-Dockerfile              multi-stage bake: ompig-slim@v0.3.2 + zoro + pentest tools
+Dockerfile              multi-stage bake: ompig-slim@v0.3.3-beta.776 + zoro + pentest tools
 docker/                 zoro-entrypoint.sh
 sandbox/                tools-apt.txt / tools-pip.txt / tempmail.py
 cmd/zoro/               standalone extension binary
 zoro/                   plugin assembly: Extension factory, /zoro toggle, host adapter
 internal/
   mode/                 activation lifecycle module
-  tools/                42 deferred tool handlers over the dispatch seam
+  tools/                43 deferred tool handlers over the dispatch seam
   store/                .zoro store lifecycle + bound Scan handle
   report/               typed report module, validation, transitions, renderers, CVSS/CWE
   scope/                host-scope policy module

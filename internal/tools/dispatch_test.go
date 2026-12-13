@@ -33,7 +33,7 @@ func (r *recordingRegistrar) ScanTool(name, label, desc string, schema sdk.Schem
 func TestRegistrationGolden(t *testing.T) {
 	r := &recordingRegistrar{gated: map[string]bool{}, schemas: map[string]sdk.Schema{}, descs: map[string]string{}}
 	registerAll(r, newScriptedExecutor())
-	if !reflect.DeepEqual(r.order, ZoroToolNames) {
+	if !reflect.DeepEqual(append(append([]string{}, r.order...), "run_specialist"), ZoroToolNames) {
 		t.Fatalf("registration order mismatch:\n got %v\nwant %v", r.order, ZoroToolNames)
 	}
 	wantGated := map[string]bool{

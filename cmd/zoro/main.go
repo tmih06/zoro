@@ -12,6 +12,13 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--install-assets" {
+		if err := zoro.InstallAssets(); err != nil {
+			fmt.Fprintln(os.Stderr, "zoro install assets:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := zoro.Extension().Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "zoro extension:", err)
 		os.Exit(1)
