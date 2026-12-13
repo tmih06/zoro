@@ -2,7 +2,7 @@
 
 Adversarial security-testing mode for [ompig-slim](https://github.com/tmih06/ompig-slim) — a Go-native PiG extension plugin, container-first.
 
-`/zoro` turns ompig-slim into an autonomous authorized-pentest harness **without replacing it**. Native ompig-slim tools stay available; zoro adds a compact prompt overlay, one on-demand methodology skill, specialist agents, shared scan state, verification helpers, reporting gates, and safety guardrails.
+`/zoro` turns ompig-slim into an autonomous authorized-pentest harness **without replacing it**. Native ompig-slim tools stay available; zoro adds a compact prompt overlay, one on-demand methodology skill, native specialist roles, shared scan state, verification helpers, reporting gates, and safety guardrails.
 
 > **Authorized use only.** This plugin runs real offensive tooling (nmap, sqlmap, nuclei, hydra, …) against the target you name. Point it at systems you own or have written permission to test.
 
@@ -24,7 +24,7 @@ The image is baked with:
 - the **official checksum-verified ompig-slim release binary** for the pinned ref (`OMPIG_SLIM_REF`, default **`v0.3.3-beta.776`**),
 - the **zoro plugin binary** built against the SDK staged by that exact release binary,
 - the **full pentest toolchain** (ProjectDiscovery suite, sqlmap, ffuf, hydra, impacket, NetExec, semgrep, trivy, …),
-- managed agent config: refreshed `pentest-*` specialist definitions, the `zoro-pentest` skill bundle, subagents enabled, and the `pentest-red` theme.
+- managed agent config: refreshed `pentest-*` role prompts and `modelTags`/`modelRoles` settings, the `zoro-pentest` skill bundle, subagents enabled, and the `pentest-red` theme.
 
 ### Token-saving contract
 
@@ -33,9 +33,9 @@ The remastered extension follows ompig-slim's tool-selection model instead of sh
 - **0 zoro tools are directly declared** when `/zoro` activates. The previous design exposed 47 zoro tools at once.
 - Zoro tools are registered in a deferred `zoro` namespace. They remain callable through `codemode` (`await tools.create_note({ ... })`) and discoverable through `tool_search` when a model wants a narrow direct loadout.
 - Native `read`, `bash`, `grep`, `find`, `edit`, `write`, `web_search`, `todo`, `new_subagent`, and `codemode` remain active. Zoro no longer disables them or duplicates them.
-- Measured first-turn system prompt fell from **102,333 chars to 13,920 chars**; the zoro overlay itself is ~4 KB because methodology moved behind the skill index.
+- Measured first-turn system prompt fell from **102,333 chars to 13,988 chars**; the zoro overlay itself is ~4 KB because methodology moved behind the skill index.
 - Measured declared tools fell from **52 to 15**, and all 15 are native/orchestration tools; zoro-specific direct declarations fell from 47 to 0.
-- Specialist agents declare 7 native tools plus at most 10 role-specific `ext:zoro/...` tools; the previous definitions carried up to 31 tools per child agent. They are invoked through zoro's one deferred `run_specialist` bridge because ompig-slim v0.3.3 removed `SubagentWorkflow` and `new_subagent` roles cannot carry typed agents' `ext:zoro/...` selectors.
+- Specialist delegation now uses ompig-slim v0.3.3 built-ins directly: dynamic `pentest-*` `modelTags` roles, per-role system prompts, `new_subagent`, and `codemode`/`Promise.all` fan-in. Role children receive only seven selected native tools directly; zoro tools auto-activated by ompig-slim are hidden from provider declarations by the SDK's `PrepareLoadout` hook while remaining callable through `codemode`.
 - Methodology is still embedded and complete, but it is installed as one native `zoro-pentest` skill with per-topic references loaded just-in-time.
 
 The trade-off is intentional: the model uses one extra `codemode` hop for scan-state tools, while ordinary coding/research work stays on ompig-slim's cheaper native paths and the prompt stays small.
@@ -65,7 +65,7 @@ Scan depth selects the matching `scan_modes` reference: `quick`, `standard` (def
 
 On activation zoro adds its compact prompt section, exposes the `zoro-pentest` skill, activates `codemode`/`tool_search` if needed, switches to the `pentest-red` theme, shows a `◆ ZORO v<version>` status segment, and names the session `pentest: <target>`. The first prompt after activation becomes the scan target; an interrupted scan resumes in place.
 
-## Deferred zoro tools (43)
+## Deferred zoro tools (42)
 
 These tools supply capabilities ompig-slim does not already have. They are intentionally **not** direct declarations; call them from `codemode` or load a small subset with `tool_search`.
 
@@ -88,16 +88,15 @@ These tools supply capabilities ompig-slim does not already have. They are inten
 | `register_egress` / `list_egress` | Declare approved third-party egress endpoints |
 | `totp` | Generate MFA tokens |
 | `verify_sqli` / `verify_ssti` / `verify_path_traversal` / `verify_timing` / `diff_probe` | Controlled exploit verification using baseline-vs-probe differentials |
-| `run_specialist` | Typed specialist delegation over ompig-slim's native subagent RPC; waits for exact fan-in results |
 | `finish_scan` | Close the scan, write `final-report.json/.md/.sarif` |
 
 Removed duplicates/dead weight: `think`, `thought`, `load_skill`, `python`, and `login_and_save_session`. Native reasoning, skills, shell execution, and login-via-curl already cover those paths. `fetch_url` remains because ompig-slim's URL-capable `read` cannot enforce zoro's no-redirect SSRF policy; in pentest mode zoro blocks the `read` URL branch and routes URL content through this guarded tool instead.
 
 ## Agents
 
-Native ompig-slim typed subagents, all sharing the scan-state store. ompig-slim v0.3.3's `new_subagent` remains the right path for generic helper work, but it cannot select these typed agent definitions or preserve their `ext:zoro/...` tool selectors. Zoro therefore exposes exactly one delegation bridge, deferred `run_specialist`, implemented over ompig-slim's native cross-extension subagent RPC rather than a parallel runtime:
+Native ompig-slim v0.3.3 dynamic subagent roles, all sharing the scan-state store:
 
-| Agent | Role |
+| Role | Purpose |
 | --- | --- |
 | `pentest-recon` | Enumeration and attack-surface mapping |
 | `pentest-hunter` | Active vulnerability discovery — proves exploitability, doesn't file |
@@ -106,19 +105,23 @@ Native ompig-slim typed subagents, all sharing the scan-state store. ompig-slim 
 | `pentest-pivot` | Lateral movement / internal-network pivoting |
 | `pentest-reporter` | Files reports, including inline fixes for white-box findings |
 
-Minimal specialist invocation:
+`zoro --install-assets` writes each role's system prompt under `~/.pi/agent/prompts/` and merges zoro-owned `modelTags.<role>` entries (`subagent: true`, prompt path, display metadata) plus default `modelRoles.<role> = "@default"` assignments into `settings.json`. Existing unrelated settings, custom roles, and user-chosen pentest role model assignments are preserved.
+
+Minimal specialist invocation uses `new_subagent` directly:
 
 ```js
-return await tools.run_specialist({
-  agent_type: "pentest-recon",
+return await tools.new_subagent({
   prompt: "Recon target.example",
   description: "Map attack surface",
+  role: "@pentest-recon",
+  tool: ["bash", "read", "grep", "find", "web_search", "todo", "codemode"],
+  run_in_background: false,
 });
 ```
 
-For independent branches, use ompig-slim v0.3.3's codemode fan-out/fan-in shape: `await Promise.all([tools.run_specialist(...), tools.run_specialist(...)])`. Each branch returns the specialist's exact result.
+For independent branches, use ompig-slim v0.3.3's codemode fan-out/fan-in shape: `await Promise.all([tools.new_subagent(...), tools.new_subagent(...)])`. Each branch returns the specialist's exact result.
 
-Each agent declares `[bash, read, grep, find, web_search, todo, codemode]` plus explicit `ext:zoro/<tool>` selectors for only the zoro tools its role needs. The selector boundary matters: ompig-slim child sessions would otherwise inherit and declare every extension tool. Current specialist loadouts are 12-17 tools total instead of up to 31. Agent bodies call the selected tools directly and point to only the relevant methodology reference.
+The role prompt declares the small role-specific zoro tool set. ompig-slim currently auto-activates extension tools in role children, and runtime `new_subagent` `tool` entries cannot hard-select extension tools. Zoro therefore uses the SDK's built-in `PrepareLoadout` extension point as a thin override: once a mass child activation would declare most zoro tools, those declarations are hidden from the provider while staying active and callable through `codemode`. This preserves the small child prompt and native role runtime; the per-role zoro boundary is prompt-guided rather than a hard runtime sandbox.
 
 ## Skills
 
@@ -164,16 +167,16 @@ cmd/zoro/               standalone extension binary
 zoro/                   plugin assembly: Extension factory, /zoro toggle, host adapter
 internal/
   mode/                 activation lifecycle module
-  tools/                43 deferred tool handlers over the dispatch seam
+  tools/                42 deferred tool handlers over the dispatch seam
   store/                .zoro store lifecycle + bound Scan handle
   report/               typed report module, validation, transitions, renderers, CVSS/CWE
   scope/                host-scope policy module
   evidence/             evidence capture/retention/grounding
   executor/             execution module, real adapter, terminal pool
   session/              per-session scoping + agent-dir resolution
-  prompt/               compact overlay builder + embedded skill/agent/theme assets
+  prompt/               compact overlay builder + embedded skill/role/theme assets
   params/               leaf helpers
-scripts/smoke.py        fake-model E2E for overlay/deferred tools/gates/reporting
+scripts/smoke.py        fake-model E2E for overlay/deferred tools/native roles/gates/reporting
 scripts/fetch-ompig-release.sh
 ```
 
@@ -223,7 +226,7 @@ scripts/bump-ompig.sh v0.4.0 0.4.0-zoro.1
 - **`NormalizePath`** applies UUID/OID segment rules before the numeric rule.
 - **`BoundOutput`** keeps timeout/binary evidence rules.
 - **Image `PATH` order** puts `/usr/local/bin` before `/opt/venv/bin`, so ProjectDiscovery's `httpx` wins over the pip `httpx` console script.
-- The extension self-installs managed agents and the `zoro-pentest` skill on start/activation; stale tool-bloated agent definitions are refreshed rather than preserved.
+- The extension self-installs native role prompts/settings and the `zoro-pentest` skill before startup; obsolete zoro-owned typed-agent files are removed rather than preserved as duplicate definitions.
 
 ## License
 

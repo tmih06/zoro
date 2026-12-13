@@ -71,7 +71,6 @@ func boolProp(desc string) map[string]any {
 // Register wires the deferred pentest tool set into the extension.
 func Register(e *sdk.Extension, ex executor.Executor) {
 	registerAll(extRegistrar{e: e}, ex)
-	registerSpecialistRunner(e)
 }
 
 // registerAll wires every tool through the registrar seam.

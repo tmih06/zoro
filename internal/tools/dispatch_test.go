@@ -33,7 +33,7 @@ func (r *recordingRegistrar) ScanTool(name, label, desc string, schema sdk.Schem
 func TestRegistrationGolden(t *testing.T) {
 	r := &recordingRegistrar{gated: map[string]bool{}, schemas: map[string]sdk.Schema{}, descs: map[string]string{}}
 	registerAll(r, newScriptedExecutor())
-	if !reflect.DeepEqual(append(append([]string{}, r.order...), "run_specialist"), ZoroToolNames) {
+	if !reflect.DeepEqual(r.order, ZoroToolNames) {
 		t.Fatalf("registration order mismatch:\n got %v\nwant %v", r.order, ZoroToolNames)
 	}
 	wantGated := map[string]bool{
@@ -134,4 +134,40 @@ func boundForTest(t *testing.T) *store.Scan {
 		t.Fatal(err)
 	}
 	return bound
+}
+
+func loadoutFor(names ...string) sdk.ToolLoadout {
+	tools := make([]sdk.AgentTool, len(names))
+	for i, name := range names {
+		tools[i] = sdk.AgentTool{Name: name}
+	}
+	return sdk.ToolLoadout{
+		Declared: tools,
+		Callable: tools,
+		GetNamespace: func(name string) *sdk.ToolNamespace {
+			for _, zoroName := range ZoroToolNames {
+				if name == zoroName {
+					return zoroNamespace
+				}
+			}
+			return nil
+		},
+	}
+}
+
+func TestHideMassActivatedZoroRequiresMassActivationAndCodemode(t *testing.T) {
+	narrow := append([]string{"codemode"}, ZoroToolNames[:3]...)
+	if got := hideMassActivatedZoro(loadoutFor(narrow...)); got != nil {
+		t.Fatalf("narrow loadout hidden: %#v", got)
+	}
+
+	withoutCodemode := hideMassActivatedZoro(loadoutFor(ZoroToolNames...))
+	if withoutCodemode != nil {
+		t.Fatalf("zoro declarations hidden without codemode access: %#v", withoutCodemode)
+	}
+
+	withCodemode := hideMassActivatedZoro(loadoutFor(append([]string{"codemode"}, ZoroToolNames...)...))
+	if withCodemode == nil || len(withCodemode.HiddenDeclarations) != len(ZoroToolNames) {
+		t.Fatalf("mass child activation not hidden: %#v", withCodemode)
+	}
 }

@@ -16,7 +16,7 @@ import (
 	"strings"
 )
 
-// Asset directories live under assets/ (not skills/agents/themes at the
+// Asset directories live under assets/ (not skills/roles/themes at the
 // module root) so ompig-slim's package detection does not mistake this Go
 // extension module for a Pi package root.
 //
@@ -26,8 +26,8 @@ var skillsFS embed.FS
 //go:embed assets/prompt_template.txt
 var promptTemplate string
 
-//go:embed assets/agents
-var AgentsFS embed.FS
+//go:embed assets/roles
+var rolesFS embed.FS
 
 //go:embed assets/themes/pentest-red.json
 var ThemeBytes []byte
@@ -78,30 +78,95 @@ func stripFrontmatter(content string) string {
 	return strings.TrimLeft(content[loc[1]:], "\n")
 }
 
-// SpecialistNames returns the embedded pentest agent type names in stable
-// filename order. The agent markdown remains the single source for each type's
-// prompt and scoped tool selectors.
-func SpecialistNames() []string {
-	entries, err := AgentsFS.ReadDir("assets/agents")
+// Specialist is one zoro-owned pentest role definition. The markdown remains
+// the single source for the role prompt and its intended zoro tool scope.
+type Specialist struct {
+	Name        string
+	Description string
+	Tools       []string
+	Prompt      string
+}
+
+func parseInlineTools(value string) []string {
+	value = strings.TrimSpace(value)
+	value = strings.TrimPrefix(value, "[")
+	value = strings.TrimSuffix(value, "]")
+	if strings.TrimSpace(value) == "" {
+		return nil
+	}
+	var out []string
+	for _, part := range strings.Split(value, ",") {
+		name := strings.TrimSpace(part)
+		name = strings.TrimPrefix(name, "ext:zoro/")
+		if name != "" {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+func parseSpecialist(content string) Specialist {
+	s := Specialist{Prompt: stripFrontmatter(content)}
+	m := frontmatterRe.FindStringSubmatch(content)
+	if m == nil {
+		return s
+	}
+	for _, line := range strings.Split(m[1], "\n") {
+		kv := frontmatterKVRe.FindStringSubmatch(line)
+		if kv == nil {
+			continue
+		}
+		switch kv[1] {
+		case "name":
+			s.Name = strings.TrimSpace(kv[2])
+		case "description":
+			s.Description = strings.TrimSpace(kv[2])
+		case "zoro_tools":
+			s.Tools = parseInlineTools(kv[2])
+		}
+	}
+	return s
+}
+
+// Specialists returns the embedded pentest role contracts in stable filename
+// order.
+func Specialists() []Specialist {
+	entries, err := rolesFS.ReadDir("assets/roles")
 	if err != nil {
 		return nil
 	}
-	out := make([]string, 0, len(entries))
+	out := make([]Specialist, 0, len(entries))
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
 			continue
 		}
-		data, err := AgentsFS.ReadFile("assets/agents/" + entry.Name())
+		data, err := rolesFS.ReadFile("assets/roles/" + entry.Name())
 		if err != nil {
 			continue
 		}
-		name, _ := parseFrontmatter(string(data))
-		if name == "" {
-			name = strings.TrimSuffix(entry.Name(), ".md")
-		}
-		out = append(out, name)
+		out = append(out, parseSpecialist(string(data)))
 	}
 	return out
+}
+
+// RolePrompt renders the system prompt installed for one native subagent role.
+// v0.3.3 role children auto-activate extension tools, so zoro deliberately
+// teaches codemode use rather than direct calls; PrepareLoadout hides the
+// resulting declarations while leaving the tools callable.
+func RolePrompt(s Specialist) string {
+	if len(s.Tools) == 0 {
+		return s.Prompt
+	}
+	scoped := "Role-scoped zoro tools: `" + strings.Join(s.Tools, "`, `") + "`. Call them through `codemode` (for example `await tools." + s.Tools[0] + "({...})`); they stay active but are not direct declarations. Do not use unrelated zoro tools for this role."
+	const thinLayer = "Use ompig-slim native tools normally."
+	if idx := strings.Index(s.Prompt, thinLayer); idx >= 0 {
+		lineEnd := strings.Index(s.Prompt[idx:], "\n")
+		if lineEnd >= 0 {
+			at := idx + lineEnd
+			return s.Prompt[:at] + "\n\n" + scoped + s.Prompt[at:]
+		}
+	}
+	return strings.TrimRight(s.Prompt, "\n") + "\n\n" + scoped + "\n"
 }
 
 // ListSkills returns every embedded methodology reference.

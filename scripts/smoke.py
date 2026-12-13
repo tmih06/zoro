@@ -44,7 +44,10 @@ class ModelServer(http.server.BaseHTTPRequestHandler):
     specialist_count = 0
     specialist_tools = set()
     specialist_has_skill = False
+    specialist_prompt = ""
     specialist_result = ""
+    specialist_branches = set()
+    specialist_probe_state = {}
     lock = threading.Lock()
 
     def log_message(self, *_):
@@ -61,12 +64,28 @@ class ModelServer(http.server.BaseHTTPRequestHandler):
         )
         is_specialist = "You are a reconnaissance specialist" in system_text
         if is_specialist:
+            branch_match = re.search(r"branch (one|two)", json.dumps(messages))
+            branch = branch_match.group(1) if branch_match else "unknown"
             with type(self).lock:
                 type(self).specialist_seen = True
-                type(self).specialist_count += 1
+                type(self).specialist_branches.add(branch)
+                type(self).specialist_count = len(type(self).specialist_branches)
                 type(self).specialist_tools = offered
                 type(self).specialist_has_skill = "zoro-pentest" in system_text
-            delta, reason = {"role": "assistant", "content": "RECON_SPECIALIST_OK"}, "stop"
+                type(self).specialist_prompt = system_text
+                probe_state = type(self).specialist_probe_state.get(branch)
+            if probe_state is None:
+                with type(self).lock:
+                    type(self).specialist_probe_state[branch] = "started"
+                delta, reason = self.codemode("const r=await tools.get_plan({});return r.includes('\\\"success\\\"')?'ZORO_HIDDEN_CALL_OK':'ZORO_HIDDEN_CALL_FAIL:'+r;")
+            else:
+                if probe_state == "started":
+                    with type(self).lock:
+                        if "ZORO_HIDDEN_CALL_OK" in last:
+                            type(self).specialist_probe_state[branch] = True
+                        else:
+                            type(self).failure = f"hidden zoro codemode probe failed in {branch}: {last[:300]}"
+                delta, reason = {"role": "assistant", "content": "RECON_SPECIALIST_OK"}, "stop"
             chunks = [
                 {"id": "zoro-smoke-child", "object": "chat.completion.chunk", "created": 0, "model": "zoro-smoke",
                  "choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
@@ -98,6 +117,10 @@ class ModelServer(http.server.BaseHTTPRequestHandler):
                     type(self).failure = f"native tool {tool} not offered after /zoro: {sorted(offered)[:20]}"
             if "SubagentWorkflow" in offered:
                 type(self).failure = "legacy SubagentWorkflow is still directly declared"
+            subagent = next((t for t in body.get("tools", []) if t["function"]["name"] == "new_subagent"), {})
+            roles = (((subagent.get("function", {}).get("parameters", {}).get("properties", {}) or {}).get("role", {}) or {}).get("enum", []))
+            if "@pentest-recon" not in roles:
+                type(self).failure = f"pentest roles missing from new_subagent schema: {roles}"
             zoro_direct = sorted(offered & ZORO_TOOLS)
             if zoro_direct:
                 type(self).failure = f"deferred zoro tools directly declared: {zoro_direct}"
@@ -180,13 +203,15 @@ class ModelServer(http.server.BaseHTTPRequestHandler):
                 type(self).failure = f"finish_scan did not succeed: {last[:400]}"
             def specialist_args(label):
                 return {
-                    "agent_type": "pentest-recon",
                     "prompt": f"Recon target.example branch {label}",
                     "description": f"Map attack surface {label}",
+                    "role": "@pentest-recon",
+                    "tool": ["bash", "read", "grep", "find", "web_search", "todo", "codemode"],
+                    "run_in_background": False,
                 }
             one = json.dumps(specialist_args("one"), separators=(",", ":"))
             two = json.dumps(specialist_args("two"), separators=(",", ":"))
-            script = "const [one,two] = await Promise.all([tools.run_specialist(" + one + "),tools.run_specialist(" + two + ")]); return one + '\\n' + two;"
+            script = "const [one,two] = await Promise.all([tools.new_subagent(" + one + "),tools.new_subagent(" + two + ")]); return one + '\\n' + two;"
             delta, reason = self.codemode(script)
         else:
             type(self).specialist_result = last[:800]
@@ -220,8 +245,8 @@ def main():
     binary = pathlib.Path(sys.argv[1]).resolve()
     zoro_bin = pathlib.Path(sys.argv[2]).resolve()
     ZORO_TOOLS.update(registered_zoro_tools(binary, zoro_bin))
-    if len(ZORO_TOOLS) != 43:
-        raise RuntimeError(f"expected 43 deferred zoro tools from validation, got {len(ZORO_TOOLS)}")
+    if len(ZORO_TOOLS) != 42:
+        raise RuntimeError(f"expected 42 deferred zoro tools from validation, got {len(ZORO_TOOLS)}")
     with tempfile.TemporaryDirectory(prefix="zoro-smoke-") as directory:
         root = pathlib.Path(directory)
         agent_dir = root / "agent"
@@ -307,14 +332,18 @@ def main():
             child_deadline = time.time() + 30
             while time.time() < child_deadline and not ModelServer.specialist_seen:
                 time.sleep(0.25)
-            expected_child_zoro = {"fetch_url", "scan", "record_coverage", "create_note", "record_artifact", "save_threat_model", "amend_threat_model"}
+            expected_child_native = {"bash", "read", "grep", "find", "web_search", "todo", "codemode"}
             actual_child_zoro = ModelServer.specialist_tools & ZORO_TOOLS
             if ModelServer.specialist_count != 2:
                 ModelServer.failure = f"expected 2 pentest-recon children, got {ModelServer.specialist_count}; result=" + ModelServer.specialist_result
             elif not ModelServer.specialist_seen:
-                ModelServer.failure = "pentest-recon workflow child never reached the model; result=" + ModelServer.specialist_result
-            elif actual_child_zoro != expected_child_zoro or not ModelServer.specialist_has_skill:
-                ModelServer.failure = f"specialist loadout/skill mismatch: zoro={sorted(actual_child_zoro)} skill={ModelServer.specialist_has_skill}"
+                ModelServer.failure = "pentest-recon native role child never reached the model; result=" + ModelServer.specialist_result
+            elif actual_child_zoro or ModelServer.specialist_tools != expected_child_native or not ModelServer.specialist_has_skill:
+                ModelServer.failure = f"specialist loadout/skill mismatch: tools={sorted(ModelServer.specialist_tools)} zoro={sorted(actual_child_zoro)} skill={ModelServer.specialist_has_skill}"
+            elif "Role-scoped zoro tools" not in ModelServer.specialist_prompt or "codemode" not in ModelServer.specialist_prompt:
+                ModelServer.failure = "pentest role system prompt was not applied"
+            elif not ModelServer.failure and sorted(k for k, v in ModelServer.specialist_probe_state.items() if v is True) != ["one", "two"]:
+                ModelServer.failure = f"hidden zoro codemode probe incomplete: {ModelServer.specialist_probe_state}"
 
             ok = not ModelServer.failure
             if not ok:
@@ -335,7 +364,7 @@ def main():
                 raise SystemExit(1)
             print(
                 "zoro smoke: /zoro overlay, native tool retention, tool_search/codemode deferred access, "
-                "egress guard, finish gate, report filing, parallel specialist delegation, final report: OK "
+                "egress guard, finish gate, report filing, native parallel specialist roles, final report: OK "
                 f"(system_prompt={ModelServer.prompt_chars} chars, direct_tools={ModelServer.offered_count}, "
                 f"zoro_direct={ModelServer.zoro_direct_count})"
             )

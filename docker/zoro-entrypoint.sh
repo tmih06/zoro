@@ -9,8 +9,8 @@ set -euo pipefail
 # httpx console script in /opt/venv/bin (belt-and-braces alongside the
 # image ENV PATH order).
 export PATH="/usr/local/bin:/opt/venv/bin:${PATH}"
-# Refresh zoro-owned specialist/skill/theme assets before ompig-slim loads
-# its subagent registry. This also migrates persistent zoro-home volumes.
+# Refresh zoro-owned role/skill/theme assets before ompig-slim loads
+# role settings and its subagent registry. This also migrates persistent zoro-home volumes.
 if [[ "${ZORO_SKIP_ASSET_INSTALL:-0}" != "1" ]]; then
   /opt/zoro/zoro --install-assets
 fi

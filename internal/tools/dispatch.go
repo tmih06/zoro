@@ -57,10 +57,35 @@ var zoroNamespace = &sdk.ToolNamespace{
 	Description: "Deferred pentest scan-state, verification, reporting, and execution tools.",
 }
 
+// hideMassActivatedZoro counters v0.3.3 role-child extension auto-activation.
+// Hidden declarations stay active and callable through codemode, while a child
+// that received every zoro tool does not pay for dozens of direct schemas. A
+// deliberate narrow tool_search loadout in the root remains direct. If codemode
+// itself is not declared, leave zoro tools visible instead of unreachable.
+func hideMassActivatedZoro(loadout sdk.ToolLoadout) *sdk.ToolLoadoutChanges {
+	codemodeDeclared := false
+	for _, tool := range loadout.Declared {
+		codemodeDeclared = codemodeDeclared || tool.Name == "codemode"
+	}
+	if !codemodeDeclared {
+		return nil
+	}
+	var hidden []string
+	for _, tool := range loadout.Declared {
+		if ns := loadout.GetNamespace(tool.Name); ns != nil && ns.Name == zoroNamespace.Name {
+			hidden = append(hidden, tool.Name)
+		}
+	}
+	if len(hidden) <= len(ZoroToolNames)/2 {
+		return nil
+	}
+	return &sdk.ToolLoadoutChanges{HiddenDeclarations: hidden}
+}
+
 func zoroToolDefinition(name, label, desc string, schema sdk.Schema, needsScan bool, run func(c Call, st *store.Scan) string) sdk.ToolDefinition {
 	return sdk.ToolDefinition{
 		Name: name, Label: label, Description: desc, Parameters: schema,
-		Exposure: sdk.ToolExposureDeferred, Namespace: zoroNamespace,
+		Exposure: sdk.ToolExposureDeferred, Namespace: zoroNamespace, PrepareLoadout: hideMassActivatedZoro,
 		Execute: func(ctx sdk.Context, params map[string]any) (any, error) {
 			c := bindCall(ctx, params)
 			if needsScan && c.scan == nil {

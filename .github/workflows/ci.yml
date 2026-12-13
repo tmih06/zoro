@@ -75,7 +75,7 @@ jobs:
           echo "ompig-slim in image: $version"
           test "$version" = "${OMPIG_REF#v}"
 
-      - name: Baked plugin validates (43 deferred tools, /zoro)
+      - name: Baked plugin validates (42 deferred tools, /zoro)
         run: |
           set -euo pipefail
           docker run --rm zoro:ci install /opt/zoro/zoro --validate-only --json > /tmp/validate.json
@@ -83,10 +83,10 @@ jobs:
           import json
           d = json.load(open("/tmp/validate.json"))
           assert d["valid"], d
-          assert len(d["tools"]) == 43, d["tools"]
+          assert len(d["tools"]) == 42, d["tools"]
           assert d["commands"] == ["zoro"], d["commands"]
           assert "tool_call" in d["handlers"] and "before_agent_start" in d["handlers"] and "resources_discover" in d["handlers"], d["handlers"]
-          print("zoro plugin valid: 43 deferred tools", d["commands"])
+          print("zoro plugin valid: 42 deferred tools", d["commands"])
           PY
 
       - name: Toolchain sweep
@@ -109,17 +109,18 @@ jobs:
             echo "semgrep executes"
           '
 
-      - name: Baked agent config
+      - name: Baked native role config
         run: |
           set -euo pipefail
           docker run --rm zoro:ci shell -c '
             set -e
-            ls ~/.pi/agent/agents/pentest-recon.md ~/.pi/agent/agents/pentest-hunter.md \
-               ~/.pi/agent/agents/pentest-validator.md ~/.pi/agent/agents/pentest-privesc.md \
-               ~/.pi/agent/agents/pentest-pivot.md ~/.pi/agent/agents/pentest-reporter.md
+            ls ~/.pi/agent/prompts/pentest-recon.md ~/.pi/agent/prompts/pentest-hunter.md ~/.pi/agent/prompts/pentest-validator.md ~/.pi/agent/prompts/pentest-privesc.md ~/.pi/agent/prompts/pentest-pivot.md ~/.pi/agent/prompts/pentest-reporter.md
+            test ! -e ~/.pi/agent/agents/pentest-recon.md
             grep -q "\"/opt/zoro/zoro\"" ~/.pi/agent/settings.json
+            grep -q "\"pentest-recon\": \"@default\"" ~/.pi/agent/settings.json
+            grep -q "\"systemPrompt\": \"/home/agent/.pi/agent/prompts/pentest-recon.md\"" ~/.pi/agent/settings.json
             grep -q "\"enabled\": true" ~/.pi/agent/subagents.json
-            echo "baked config OK"
+            echo "baked native role config OK"
           '
 
       - name: Fake-model E2E inside the image

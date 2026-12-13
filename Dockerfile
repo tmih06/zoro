@@ -339,7 +339,7 @@ COPY --from=jre-build /jre /opt/zoro-jre
 RUN ln -sf /opt/zoro-jre/bin/java /usr/local/bin/java \
     && ln -sf /opt/zoro-jre/bin/keytool /usr/local/bin/keytool
 
-# --- zoro bake: harness binary + plugin + baked agent config ----------------
+# --- zoro bake: harness binary + plugin + baked role config ----------------
 RUN groupadd -r agent && useradd -m -g agent -d /home/agent agent
 COPY --from=ompig-fetch /out/ompig-slim /usr/local/bin/ompig-slim
 COPY --from=zoro-build /out/zoro /opt/zoro/zoro
