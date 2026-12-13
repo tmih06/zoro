@@ -126,7 +126,7 @@ func bindCall(ctx sdk.Context, params map[string]any) *hostCall {
 	}
 	return &hostCall{
 		params:      params,
-		caller:      session.CallerAgentFromFile(b.SessionFile),
+		caller:      session.CallerAgentForScope(b.Scope.Child, b.SessionFile, b.SessionID),
 		sessionFile: b.SessionFile,
 		root:        b.Scope.Store,
 		scan:        bound,

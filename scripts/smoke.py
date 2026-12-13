@@ -77,7 +77,7 @@ class ModelServer(http.server.BaseHTTPRequestHandler):
             if probe_state is None:
                 with type(self).lock:
                     type(self).specialist_probe_state[branch] = "started"
-                delta, reason = self.codemode("const r=await tools.get_plan({});return r.includes('\\\"success\\\"')?'ZORO_HIDDEN_CALL_OK':'ZORO_HIDDEN_CALL_FAIL:'+r;")
+                delta, reason = self.codemode("const r=await tools.create_note({title:'CHILD_PROBE_"+branch.upper()+"',content:'probe',category:'general'});const v=typeof r==='string'?JSON.parse(r):r;return v.success===true?'ZORO_HIDDEN_CALL_OK':'ZORO_HIDDEN_CALL_FAIL:'+r;")
             else:
                 if probe_state == "started":
                     with type(self).lock:
@@ -196,11 +196,6 @@ class ModelServer(http.server.BaseHTTPRequestHandler):
             })
             delta, reason = self.codemode(f"return await tools.update_coverage({coverage_update});")
         elif stage == 8:
-            finish_args = json.dumps({"executive_summary": "Smoke scan complete."})
-            delta, reason = self.codemode(f"return await tools.finish_scan({finish_args});")
-        elif stage == 9:
-            if "Scan finished" not in last:
-                type(self).failure = f"finish_scan did not succeed: {last[:400]}"
             def specialist_args(label):
                 return {
                     "prompt": f"Recon target.example branch {label}",
@@ -213,10 +208,15 @@ class ModelServer(http.server.BaseHTTPRequestHandler):
             two = json.dumps(specialist_args("two"), separators=(",", ":"))
             script = "const [one,two] = await Promise.all([tools.new_subagent(" + one + "),tools.new_subagent(" + two + ")]); return one + '\\n' + two;"
             delta, reason = self.codemode(script)
-        else:
+        elif stage == 9:
             type(self).specialist_result = last[:800]
             if last.count("RECON_SPECIALIST_OK") < 2:
                 type(self).failure = f"parallel specialist results missing: {last[:400]}"
+            finish_args = json.dumps({"executive_summary": "Smoke scan complete."})
+            delta, reason = self.codemode(f"return await tools.finish_scan({finish_args});")
+        else:
+            if "Scan finished" not in last:
+                type(self).failure = f"finish_scan did not succeed: {last[:400]}"
             delta, reason = {"role": "assistant", "content": "ZORO_SMOKE_OK"}, "stop"
         chunks = [
             {"id": "zoro-smoke", "object": "chat.completion.chunk", "created": 0, "model": "zoro-smoke",
