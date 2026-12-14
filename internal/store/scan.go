@@ -9,16 +9,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/tmih06/zoro/internal/evidence"
-	"github.com/tmih06/zoro/internal/params"
-	"github.com/tmih06/zoro/internal/report"
-	"github.com/tmih06/zoro/internal/scope"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/tmih06/zoro/internal/evidence"
+	"github.com/tmih06/zoro/internal/params"
+	"github.com/tmih06/zoro/internal/report"
+	"github.com/tmih06/zoro/internal/scope"
 )
 
 func candidateIDRe(prefix string) *regexp.Regexp {
@@ -45,31 +46,23 @@ func (s *Store) StateRoot() string { return s.stateRoot() }
 type Scan struct {
 	store  *Store
 	dir    string
-	record *ActiveScan // live record; nil when bound via rotated .last
-	live   bool
+	record *ActiveScan
 }
 
-// BoundScan resolves the current scan dir (active, else .last fallback).
+// BoundScan resolves the session's active scan workspace.
 func (s *Store) BoundScan() (*Scan, error) {
-	dir := s.scanDir()
-	if dir == "" {
+	rec := s.ActiveScan()
+	if rec == nil {
 		return nil, ErrNoScan
 	}
-	rec := s.ActiveScan()
-	return &Scan{store: s, dir: dir, record: rec, live: rec != nil}, nil
+	return &Scan{store: s, dir: rec.Dir, record: rec}, nil
 }
 
 // Dir is the scan directory path.
 func (s *Scan) Dir() string { return s.dir }
 
-// Record is the live active-scan record, or nil when bound via .last.
+// Record is the active scan workspace metadata.
 func (s *Scan) Record() *ActiveScan { return s.record }
-
-// Live reports whether the binding came from active.json (not .last).
-func (s *Scan) Live() bool { return s.live }
-
-// EndScan ends the owning store's active scan.
-func (s *Scan) EndScan() { s.store.EndScan() }
 
 // StateRoot is the owning store's state root (terminal ownership key).
 func (s *Scan) StateRoot() string { return s.store.StateRoot() }

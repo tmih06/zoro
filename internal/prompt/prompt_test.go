@@ -11,7 +11,7 @@ import (
 
 func TestPromptBuildAndSkills(t *testing.T) {
 	p := BuildSystemPrompt(PromptOptions{})
-	for _, want := range []string{"YOU ARE THE ROOT AGENT", "AUTHORIZED TARGETS:", "start_scan", "14 deferred runtime/security tools", "new_subagent", "role:\"@pentest-recon\"", "run_in_background:false", "zoro-pentest"} {
+	for _, want := range []string{"YOU ARE THE ROOT AGENT", "AUTHORIZED TARGETS:", "12 deferred runtime/security tools", "This session's workspace", "automatically rolls `final-report.*`", "new_subagent", "role:\"@pentest-recon\"", "run_in_background:false", "zoro-pentest"} {
 		if !strings.Contains(p, want) {
 			t.Errorf("prompt missing %q", want)
 		}

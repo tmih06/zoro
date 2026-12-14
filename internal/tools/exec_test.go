@@ -5,13 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/tmih06/zoro/internal/executor"
-	"github.com/tmih06/zoro/internal/params"
 	"os"
 	"strings"
 	"testing"
 
 	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	"github.com/tmih06/zoro/internal/executor"
+	"github.com/tmih06/zoro/internal/params"
+	"github.com/tmih06/zoro/internal/store"
 )
 
 // --- scripted Executor adapter (test-only) ------------------------------------
@@ -189,7 +190,7 @@ func callTool(t *testing.T, c *handlerCapture, name string, params map[string]an
 	if fn == nil {
 		t.Fatalf("tool %s not registered", name)
 	}
-	s := fn(&hostCall{params: params, caller: "test"})
+	s := fn(&hostCall{params: params, caller: "test", root: store.NewStore(t.TempDir(), "k")})
 	var m map[string]any
 	if err := json.Unmarshal([]byte(s), &m); err != nil {
 		t.Fatalf("%s non-JSON output: %q (%v)", name, s, err)
@@ -349,6 +350,26 @@ func TestScanNucleiParsing(t *testing.T) {
 	m := callTool(t, c, "scan", map[string]any{"mode": "nuclei", "target": "https://t"})
 	if m["finding_count"] != float64(2) {
 		t.Fatalf("nuclei findings = %v (%v)", m["finding_count"], m)
+	}
+}
+
+func TestScanStaysInsideSessionScope(t *testing.T) {
+	st := store.NewStore(t.TempDir(), "k")
+	if _, err := st.BeginScan("example.com", "standard", true); err != nil {
+		t.Fatal(err)
+	}
+	ex := newScriptedExecutor()
+	c := captureHandlers(func(r registrar) { regScan(r, ex) })
+	fn := c.handlers["scan"]
+	if fn == nil {
+		t.Fatal("scan handler not captured")
+	}
+	out := fn(&hostCall{params: map[string]any{"mode": "nmap", "target": "evil.example.net"}, root: st})
+	if !strings.Contains(out, "authorized scope") {
+		t.Fatalf("out-of-scope scan not rejected: %s", out)
+	}
+	if len(ex.runReqs) != 0 {
+		t.Fatalf("out-of-scope scan executed: %+v", ex.runReqs)
 	}
 }
 

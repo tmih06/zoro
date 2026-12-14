@@ -1636,7 +1636,7 @@ type FinalMetrics struct {
 	SubagentTokens     *int64   `json:"subagent_tokens"`
 }
 
-// FinalReport is the finish_scan payload, fields in alphabetical JSON-key
+// FinalReport is the automatic final report payload, fields in alphabetical JSON-key
 // order so encoding/json emits the former map-marshal byte order.
 type FinalReport struct {
 	Coverage          []CoverageRow         `json:"coverage"`

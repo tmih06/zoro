@@ -30,7 +30,7 @@ func guardToolCall(b session.BoundScope, toolName string, input map[string]any) 
 	if reason := dangerousCommandReason(cmd); reason != "" {
 		return true, "Blocked by scan safety guardrail: " + reason
 	}
-	if bound, err := b.Scope.Store.BoundScan(); err == nil && bound.Live() {
+	if bound, err := b.Scope.Store.BoundScan(); err == nil {
 		if violations := bound.Scope().CommandViolations(cmd); len(violations) > 0 {
 			return true, fmt.Sprintf("Bash command references out-of-scope host(s): %s. Scope is the scan target(s) plus register_egress-declared infrastructure — declare the endpoint with register_egress if it is legitimate infra.", strings.Join(violations, ", "))
 		}

@@ -20,15 +20,13 @@ package store
 //	    degradation/<id>.json          -> partial-coverage reason codes
 //	    plan.json                      -> shared task decomposition
 //	    reports/vuln-NNNN.json         -> filed report (+ vuln-NNNN.md sibling)
-//	    final-report.json              -> finish_scan payload (+ .md/.sarif)
+//	    final-report.json              -> automatic final report payload (+ .md/.sarif)
 
 import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"github.com/tmih06/zoro/internal/params"
-	"github.com/tmih06/zoro/internal/report"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -36,6 +34,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/tmih06/zoro/internal/params"
+	"github.com/tmih06/zoro/internal/report"
 )
 
 // Store is one session's view of the .zoro tree. All methods are safe for
@@ -144,7 +145,7 @@ var validIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 
 func validID(id string) bool { return validIDRe.MatchString(id) }
 
-// --- active scan lifecycle --------------------------------------------------
+// --- session scan workspace ------------------------------------------------
 
 // ActiveScan is the active.json record.
 type ActiveScan struct {
@@ -173,12 +174,71 @@ func (s *Store) readActiveScan(path string) *ActiveScan {
 	return scan
 }
 
-// BeginScan starts a new scan record and makes it active.
+var scanStateBuckets = []string{
+	"notes", "coverage", "artifacts", "attack-path", "signals", "candidates",
+	"verdicts", "degradation", "threat-models", "reports", "egress",
+}
+
+// EnsureScan returns the session's implicit scan workspace, creating it on
+// first use. The conversation is the scan lifecycle: there is no separate
+// start/finish tool or scan session boundary.
+func (s *Store) EnsureScan() (*ActiveScan, error) {
+	if scan := s.ActiveScan(); scan != nil {
+		return scan, nil
+	}
+	return s.BeginScan("", "standard", true)
+}
+
+// SetScanTargetIfEmpty records the first authoritative target inference for
+// the session workspace. Later prompts do not silently widen or replace scope.
+func (s *Store) SetScanTargetIfEmpty(target string) error {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return nil
+	}
+	scan := s.ActiveScan()
+	if scan == nil || strings.TrimSpace(scan.Target) != "" {
+		return nil
+	}
+	scan.Target = target
+	data, err := json.MarshalIndent(scan, "", "  ")
+	if err != nil {
+		return err
+	}
+	return s.atomicWrite(s.activeFile(), data)
+}
+
+// SetScanMode records the operator-selected methodology depth on the session
+// workspace. Unlike target scope, depth is not a safety boundary and may be
+// revised by later operator messages.
+func (s *Store) SetScanMode(scanMode string) error {
+	scanMode = strings.TrimSpace(scanMode)
+	if scanMode == "" {
+		return nil
+	}
+	scan := s.ActiveScan()
+	if scan == nil || scan.ScanMode == scanMode {
+		return nil
+	}
+	scan.ScanMode = scanMode
+	data, err := json.MarshalIndent(scan, "", "  ")
+	if err != nil {
+		return err
+	}
+	return s.atomicWrite(s.activeFile(), data)
+}
+
+// BeginScan creates the session scan workspace record.
 func (s *Store) BeginScan(target, scanMode string, sandboxed bool) (*ActiveScan, error) {
 	scanID := fmt.Sprintf("scan-%s-%s", strconv.FormatInt(time.Now().UnixMilli(), 36), params.RandHex(3))
 	dir := filepath.Join(s.scansDir(), scanID)
 	if err := s.ensureDir(dir); err != nil {
 		return nil, err
+	}
+	for _, bucket := range scanStateBuckets {
+		if err := s.ensureDir(filepath.Join(dir, bucket)); err != nil {
+			return nil, err
+		}
 	}
 	scan := &ActiveScan{
 		ScanID: scanID, Dir: dir, Target: target, ScanMode: scanMode,
@@ -194,40 +254,12 @@ func (s *Store) BeginScan(target, scanMode string, sandboxed bool) (*ActiveScan,
 	return scan, nil
 }
 
-// EndScan rotates active.json aside and stamps ended.json.
-func (s *Store) EndScan() {
-	file := s.activeFile()
-	if _, err := os.Stat(file); err != nil {
-		return
-	}
-	defer func() { _ = os.Rename(file, file+".last") }()
-	if scan := s.readActiveScan(file); scan != nil {
-		_ = s.atomicWrite(filepath.Join(scan.Dir, "ended.json"),
-			[]byte(fmt.Sprintf("{\"endedAt\": %q}", params.IsoNow())))
-	}
-}
-
 // ActiveScan returns the validated active scan, if any.
 func (s *Store) ActiveScan() *ActiveScan { return s.readActiveScan(s.activeFile()) }
 
-// ResumableScan returns an interrupted (not ended) active scan.
-func (s *Store) ResumableScan() *ActiveScan {
-	scan := s.ActiveScan()
-	if scan == nil {
-		return nil
-	}
-	if _, err := os.Stat(filepath.Join(scan.Dir, "ended.json")); err == nil {
-		return nil
-	}
-	return scan
-}
-
-// ScanDir resolves the current scan directory (active, else rotated .last).
+// ScanDir resolves the session scan workspace.
 func (s *Store) scanDir() string {
 	if a := s.readActiveScan(s.activeFile()); a != nil {
-		return a.Dir
-	}
-	if a := s.readActiveScan(s.activeFile() + ".last"); a != nil {
 		return a.Dir
 	}
 	return ""
@@ -494,7 +526,7 @@ func (s *Scan) ListReports() []report.Report {
 	return out
 }
 
-// WriteFinalReport writes final-report.json/.md/.sarif for a finish_scan payload.
+// WriteFinalReport writes final-report.json/.md/.sarif for an automatic final report payload.
 func (s *Scan) WriteFinalReport(payload report.FinalReport) error {
 	data, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {

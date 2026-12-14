@@ -5,11 +5,11 @@ description: Scan-state JSON file layout and schemas — use native read/write/e
 
 # Scan state files
 
-`start_scan` returns `dir` in its JSON result. Treat that value as `$SCAN_DIR` for the rest of the engagement. The root agent MUST include `$SCAN_DIR` in every specialist prompt; specialists must use that exact directory and must not infer another scan.
+The root prompt names this session workspace as `$SCAN_DIR`. The root agent MUST include `$SCAN_DIR` in every specialist prompt; specialists must use that exact directory and must not infer another scan.
 
 Use ompig-slim's native `read`, `write`, and `edit` for these files. Do not create zoro tools for ordinary state CRUD. Keep JSON valid and use ISO UTC timestamps like `2026-01-02T15:04:05.000Z`. Use unique lowercase IDs matching `[a-z0-9][a-z0-9_-]*` (candidate files are the exception: their class prefix is uppercase); include a short random or timestamp suffix when parallel agents may write the same bucket. Before editing an existing entry, read it first and preserve its `history`/revision data.
 
-`start_scan` pre-creates these directories:
+Zoro pre-creates these directories when the session workspace is created:
 
 ```text
 $SCAN_DIR/
@@ -24,6 +24,7 @@ $SCAN_DIR/
   threat-models/  shared target models and amendments
   reports/        filed findings, one JSON plus one Markdown per report
   egress/         egress declarations written by register_egress
+  executive-summary.md  optional operator-facing final summary source
 ```
 
 ## Core rules
@@ -32,8 +33,8 @@ $SCAN_DIR/
 2. Set `agent` to your role/session label when known (`root`, `pentest-recon`, `pentest-hunter`, `pentest-validator`, `pentest-privesc`, `pentest-pivot`, or `pentest-reporter`).
 3. Prefer editing an existing coverage/report/candidate entry over writing a duplicate.
 4. Every `needs_follow_up`, `ruled_out`, or `not_applicable` coverage closure needs concrete evidence.
-5. `finish_scan` parses these files. Invalid JSON is ignored, so validate mentally before writing and reread important files afterward.
-6. Use native file tools only for data. Runtime actions still use deferred zoro tools: `scan`, `terminal`, `fetch_url`, `verify_*`, `diff_probe`, `register_egress`, `totp`, and `finish_scan`. Initial report filing uses `create_vulnerability_report` / `create_dependency_report` because those validate evidence, CVSS, dedupe, and rendering.
+5. Zoro automatically parses these files into rolling `final-report.*` artifacts. Invalid JSON is ignored, so validate mentally before writing and reread important files afterward. If `executive-summary.md` exists in the scan root, its text becomes the final report executive summary.
+6. Use native file tools only for data. Runtime actions still use deferred zoro tools: `scan`, `terminal`, `fetch_url`, `verify_*`, `diff_probe`, `register_egress`, and `totp`. Initial report filing uses `create_vulnerability_report` / `create_dependency_report` because those validate evidence, CVSS, dedupe, and rendering.
 
 ## Notes — `notes/<note-id>.json`
 
@@ -50,7 +51,7 @@ $SCAN_DIR/
 }
 ```
 
-`category`: `general`, `findings`, `methodology`, `questions`, or `assets`. A `findings` note containing concrete proof must eventually have a matching report before `finish_scan`.
+`category`: `general`, `findings`, `methodology`, `questions`, or `assets`. A `findings` note containing concrete proof must eventually have a matching report; otherwise it remains disclosed as an unfinished gap in the rolling final report.
 
 ## Coverage — `coverage/<coverage-id>.json`
 

@@ -1,8 +1,8 @@
 package tools
 
 // Execution tools that ompig-slim does not already provide safely:
-// SSRF-guarded fetch, finish_scan, persistent terminal, verify_*, diff_probe,
-// and structured scan.
+// SSRF-guarded fetch, automatic final reports, persistent terminal,
+// verify_*, diff_probe, and structured scan.
 
 import (
 	"context"
@@ -11,18 +11,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/tmih06/zoro/internal/evidence"
-	"github.com/tmih06/zoro/internal/executor"
-	"github.com/tmih06/zoro/internal/params"
-	"github.com/tmih06/zoro/internal/report"
-	"github.com/tmih06/zoro/internal/scope"
-	"github.com/tmih06/zoro/internal/store"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/tmih06/zoro/internal/evidence"
+	"github.com/tmih06/zoro/internal/executor"
+	"github.com/tmih06/zoro/internal/params"
+	"github.com/tmih06/zoro/internal/report"
+	"github.com/tmih06/zoro/internal/scope"
+	"github.com/tmih06/zoro/internal/store"
 )
 
 // --- fetch_url ---------------------------------------------------------------
@@ -105,135 +106,116 @@ Blocked: cloud metadata endpoints (169.254.169.254, metadata.google.internal), R
 		})
 }
 
-// --- finish_scan --------------------------------------------------------------
+// --- automatic final report ---------------------------------------------------
 
-func regFinishScan(reg registrar, ex executor.Executor) {
-	reg.ScanTool("finish_scan", "Finish Scan", `Close the scan and write the final report.
-
-Call only when testing is complete: every hypothesis resolved, coverage reconciled, findings filed. Assembles final-report.json plus a human-readable final-report.md in the scan directory from the reports, coverage ledger, and threat models, and marks the scan finished. The conversation can continue afterward for follow-up discussion. Each filed report also carries a sibling .md next to its .json under reports/.
-GATE: the call is REJECTED while any coverage entry is still needs_follow_up, or while a findings note carries concrete exploit proof (uid=, /etc/passwd, union select, OOB callback, …) that was never filed as a report. Resolve them first — or pass force=true to close with the gaps disclosed in the report.
-Before calling: read the scan's reports/*.json files to confirm what was filed, and coverage/*.json to confirm no outcome is still needs_follow_up.`,
-		objSchema(map[string]any{
-			"executive_summary": sProp("Short summary of the scan's outcome for the report header."),
-			"force":             boolProp("Set true to finish despite open follow-ups or unfiled proven findings — the gaps are disclosed in the report instead of blocking."),
-		}, "executive_summary"),
-		func(c Call, st *store.Scan) string {
-			scan := st.Record()
-			allReports := st.ListReports()
-			reports, disproven := report.SplitReportsByStatus(allReports)
-			coverage := st.ListCoverage()
-			var open []store.CoverageEntry
-			for _, e := range coverage {
-				if e.Outcome == "needs_follow_up" {
-					open = append(open, e)
-				}
-			}
-			force := c.Bool("force")
-			reportTitles := map[string]bool{}
-			for _, r := range reports {
-				reportTitles[report.NormalizeTitle(r.Title)] = true
-			}
-			var unfiled []store.Note
-			for _, n := range st.ListNotes() {
-				if n.Category == "findings" && evidence.HasProofMarker(n.Title+"\n"+n.Content) &&
-					!reportTitles[report.NormalizeTitle(n.Title)] {
-					unfiled = append(unfiled, n)
-				}
-			}
-			if !force && (len(open) > 0 || len(unfiled) > 0) {
-				return c.JSON(map[string]any{
-					"success":                 false,
-					"error":                   "Scan cannot finish: unresolved work remains. Resolve each item or call finish_scan with force=true to close with gaps disclosed.",
-					"open_follow_ups":         openFollowUpsJSON(open),
-					"unfiled_proven_findings": unfiledJSON(unfiled),
-				})
-			}
-			var forcedGaps *report.IncompleteGaps
-			if force && (len(open) > 0 || len(unfiled) > 0) {
-				forcedGaps = &report.IncompleteGaps{
-					Forced:                true,
-					OpenFollowUps:         openFollowUpRows(open),
-					UnfiledProvenFindings: unfiledRows(unfiled),
-				}
-			}
-			sessionFile := c.SessionFile()
-			mainUsage := store.MainSessionUsage(sessionFile)
-			sub := store.CollectSubagentMetrics(sessionFile)
-			var scanID, target, scanMode, startedAt *string
-			var duration *int64
-			if scan != nil {
-				scanID = &scan.ScanID
-				target = &scan.Target
-				scanMode = &scan.ScanMode
-				startedAt = &scan.StartedAt
-				if tt, err := time.Parse("2006-01-02T15:04:05.000Z", scan.StartedAt); err == nil {
-					di := int64(time.Since(tt).Seconds() + 0.5)
-					duration = &di
-				}
-			}
-			var disprovenRows []report.DisprovenFindingRow
-			for _, r := range disproven {
-				disprovenRows = append(disprovenRows, report.DisprovenFindingRow{
-					ID: r.ID, Title: r.Title, Status: r.Status, Reason: r.StatusReason,
-				})
-			}
-			findings := reports
-			if findings == nil {
-				findings = []report.Report{}
-			}
-			coverageRows := make([]report.CoverageRow, 0, len(coverage))
-			for _, e := range coverage {
-				coverageRows = append(coverageRows, coverageRowFromEntry(e))
-			}
-			openRows := make([]report.CoverageRow, 0, len(open))
-			for _, e := range open {
-				openRows = append(openRows, coverageRowFromEntry(e))
-			}
-			degradationRows := make([]report.DegradationRow, 0)
-			for _, d := range st.ListDegradation() {
-				degradationRows = append(degradationRows, degradationRowFromEntry(d))
-			}
-			payload := report.FinalReport{
-				ScanID:           scanID,
-				Target:           target,
-				ScanMode:         scanMode,
-				StartedAt:        startedAt,
-				FinishedAt:       params.IsoNow(),
-				ExecutiveSummary: c.Str("executive_summary"),
-				Metrics: report.FinalMetrics{
-					DurationSeconds:    duration,
-					MainSessionTokens:  int64PtrOrNil(mainUsage.TotalTokens),
-					MainSessionCost:    floatPtrOrNil(mainUsage.CostTotal),
-					SubagentTokens:     int64PtrOrNil(sub.SubagentUsage.TotalTokens),
-					SubagentCost:       floatPtrOrNil(sub.SubagentUsage.CostTotal),
-					SubagentRuns:       sub.SubagentRuns,
-					SubagentDurationMs: int64PtrOrNil(sub.SubagentDurationMs),
-				},
-				Findings:          findings,
-				DisprovenFindings: disprovenRows,
-				Coverage:          coverageRows,
-				OpenFollowUps:     openRows,
-				Degradations:      degradationRows,
-				Incomplete:        forcedGaps,
-			}
-			if err := st.WriteFinalReport(payload); err != nil {
-				return c.Fail(err.Error())
-			}
-			st.EndScan()
-			ex.CloseTerminals(st.StateRoot())
-			resp := map[string]any{
-				"success":           true,
-				"message":           finalMsg(forcedGaps != nil),
-				"report_sarif_path": filepath.Join(st.Dir(), "final-report.sarif"),
-				"report_path":       filepath.Join(st.Dir(), "final-report.md"),
-				"report_json_path":  filepath.Join(st.Dir(), "final-report.json"),
-				"findings":          len(reports), "coverage_entries": len(coverage), "open_follow_ups": len(open),
-			}
-			if forcedGaps != nil {
-				resp["incomplete"] = true
-			}
-			return c.JSON(resp)
+// WriteFinalReport assembles the current session scan state into
+// final-report.json/.md/.sarif. There is no closeout tool: the conversation
+// is the scan lifecycle, so zoro refreshes this artifact automatically instead
+// of making the model perform a closeout ceremony. Unresolved coverage and
+// proof notes are disclosed in the incomplete section instead of blocking output.
+func WriteFinalReport(st *store.Scan, sessionFile, executiveSummary string) error {
+	scan := st.Record()
+	allReports := st.ListReports()
+	reports, disproven := report.SplitReportsByStatus(allReports)
+	coverage := st.ListCoverage()
+	var open []store.CoverageEntry
+	for _, e := range coverage {
+		if e.Outcome == "needs_follow_up" {
+			open = append(open, e)
+		}
+	}
+	reportTitles := map[string]bool{}
+	for _, r := range reports {
+		reportTitles[report.NormalizeTitle(r.Title)] = true
+	}
+	var unfiled []store.Note
+	for _, n := range st.ListNotes() {
+		if n.Category == "findings" && evidence.HasProofMarker(n.Title+"\n"+n.Content) &&
+			!reportTitles[report.NormalizeTitle(n.Title)] {
+			unfiled = append(unfiled, n)
+		}
+	}
+	var forcedGaps *report.IncompleteGaps
+	if len(open) > 0 || len(unfiled) > 0 {
+		forcedGaps = &report.IncompleteGaps{
+			Forced:                true,
+			OpenFollowUps:         openFollowUpRows(open),
+			UnfiledProvenFindings: unfiledRows(unfiled),
+		}
+	}
+	mainUsage := store.MainSessionUsage(sessionFile)
+	sub := store.CollectSubagentMetrics(sessionFile)
+	var scanID, target, scanMode, startedAt *string
+	var duration *int64
+	if scan != nil {
+		scanID = &scan.ScanID
+		target = &scan.Target
+		scanMode = &scan.ScanMode
+		startedAt = &scan.StartedAt
+		if tt, err := time.Parse("2006-01-02T15:04:05.000Z", scan.StartedAt); err == nil {
+			di := int64(time.Since(tt).Seconds() + 0.5)
+			duration = &di
+		}
+	}
+	var disprovenRows []report.DisprovenFindingRow
+	for _, r := range disproven {
+		disprovenRows = append(disprovenRows, report.DisprovenFindingRow{
+			ID: r.ID, Title: r.Title, Status: r.Status, Reason: r.StatusReason,
 		})
+	}
+	findings := reports
+	if findings == nil {
+		findings = []report.Report{}
+	}
+	coverageRows := make([]report.CoverageRow, 0, len(coverage))
+	for _, e := range coverage {
+		coverageRows = append(coverageRows, coverageRowFromEntry(e))
+	}
+	openRows := make([]report.CoverageRow, 0, len(open))
+	for _, e := range open {
+		openRows = append(openRows, coverageRowFromEntry(e))
+	}
+	degradationRows := make([]report.DegradationRow, 0)
+	for _, d := range st.ListDegradation() {
+		degradationRows = append(degradationRows, degradationRowFromEntry(d))
+	}
+	summary := strings.TrimSpace(executiveSummary)
+	for _, name := range []string{"executive-summary.md", "executive-summary.txt"} {
+		if data, err := os.ReadFile(filepath.Join(st.Dir(), name)); err == nil && strings.TrimSpace(string(data)) != "" {
+			summary = strings.TrimSpace(string(data))
+			break
+		}
+	}
+	payload := report.FinalReport{
+		ScanID:           scanID,
+		Target:           target,
+		ScanMode:         scanMode,
+		StartedAt:        startedAt,
+		FinishedAt:       params.IsoNow(),
+		ExecutiveSummary: summary,
+		Metrics: report.FinalMetrics{
+			DurationSeconds:    duration,
+			MainSessionTokens:  int64PtrOrNil(mainUsage.TotalTokens),
+			MainSessionCost:    floatPtrOrNil(mainUsage.CostTotal),
+			SubagentTokens:     int64PtrOrNil(sub.SubagentUsage.TotalTokens),
+			SubagentCost:       floatPtrOrNil(sub.SubagentUsage.CostTotal),
+			SubagentRuns:       sub.SubagentRuns,
+			SubagentDurationMs: int64PtrOrNil(sub.SubagentDurationMs),
+		},
+		Findings:          findings,
+		DisprovenFindings: disprovenRows,
+		Coverage:          coverageRows,
+		OpenFollowUps:     openRows,
+		Degradations:      degradationRows,
+		Incomplete:        forcedGaps,
+	}
+	return st.WriteFinalReport(payload)
+}
+
+// HasFinalReportInput reports whether the session scan has enough state for a
+// useful rolling final report.
+func HasFinalReportInput(st *store.Scan) bool {
+	return len(st.ListNotes())+len(st.ListReports())+len(st.ListCoverage())+len(st.ListDegradation()) > 0
 }
 
 func coverageRowFromEntry(e store.CoverageEntry) report.CoverageRow {
@@ -245,13 +227,6 @@ func coverageRowFromEntry(e store.CoverageEntry) report.CoverageRow {
 
 func degradationRowFromEntry(d store.Degradation) report.DegradationRow {
 	return report.DegradationRow{Agent: d.Agent, CreatedAt: d.CreatedAt, Detail: d.Detail, ID: d.ID, Reason: d.Reason}
-}
-
-func finalMsg(forced bool) string {
-	if forced {
-		return "Scan finished with disclosed gaps (forced). Final report written (JSON + Markdown)."
-	}
-	return "Scan finished. Final report written (JSON + Markdown)."
 }
 
 func int64PtrOrNil(v int64) *int64 {
@@ -266,26 +241,6 @@ func floatPtrOrNil(v float64) *float64 {
 		return nil
 	}
 	return &v
-}
-
-func openFollowUpsJSON(open []store.CoverageEntry) []map[string]any {
-	out := make([]map[string]any, 0, len(open))
-	for _, e := range open {
-		ev := e.Evidence
-		if len(ev) > 200 {
-			ev = ev[:200]
-		}
-		out = append(out, map[string]any{"id": e.ID, "surface": e.Surface, "risk_area": e.RiskArea, "evidence": ev})
-	}
-	return out
-}
-
-func unfiledJSON(notes []store.Note) []map[string]any {
-	out := make([]map[string]any, 0, len(notes))
-	for _, n := range notes {
-		out = append(out, map[string]any{"note_id": n.ID, "title": n.Title})
-	}
-	return out
 }
 
 func degradationToAny(degs []store.Degradation) []any {
@@ -702,59 +657,7 @@ func absInt(v int) int {
 	return v
 }
 
-// --- start_scan / scan ---------------------------------------------------------
-
-func regStartScan(reg registrar) {
-	reg.Tool("start_scan", "Start Scan", `Bind this conversation to an authorized pentest target and create the shared scan workspace.
-
-Call this only after the operator names the target and requested depth. A live scan creates the shared JSON state workspace (notes, coverage, artifacts, candidates, reports, and related files), enables target-scope egress checks, and returns the scan dir agents should edit with native read/write/edit. Ordinary chat does not need a scan.
-
-scan_mode selects the methodology depth: quick, standard, deep, or diff. If a scan is already active, pass force=true to close it and start over.`,
-		objSchema(map[string]any{
-			"target":    sProp("Authorized target host, URL, IP, repository path, or newline-separated target list."),
-			"scan_mode": enumProp("Testing depth.", "quick", "standard", "deep", "diff"),
-			"force":     boolProp("Close an existing live scan and start a new one."),
-		}, "target"),
-		func(c Call) string {
-			if c.Child() {
-				return c.Fail("start_scan is only available to the root agent session.")
-			}
-			target := strings.TrimSpace(c.Str("target"))
-			if target == "" {
-				return c.Fail("target is required")
-			}
-			scanMode := strings.TrimSpace(c.Str("scan_mode"))
-			if scanMode == "" {
-				scanMode = "standard"
-			}
-			if scanMode != "quick" && scanMode != "standard" && scanMode != "deep" && scanMode != "diff" {
-				return c.Fail("scan_mode must be one of quick, standard, deep, diff")
-			}
-			if existing := c.RootStore().ActiveScan(); existing != nil {
-				if !c.Bool("force") {
-					return c.JSON(map[string]any{
-						"success": false,
-						"error":   "A scan is already active; pass force=true to replace it.",
-						"scan_id": existing.ScanID, "target": existing.Target,
-					})
-				}
-				c.RootStore().EndScan()
-			}
-			scan, err := c.RootStore().BeginScan(target, scanMode, true)
-			if err != nil {
-				return c.Fail("Could not start scan state: " + err.Error())
-			}
-			for _, bucket := range []string{"notes", "coverage", "artifacts", "attack-path", "signals", "candidates", "verdicts", "degradation", "threat-models", "reports", "egress"} {
-				if err := os.MkdirAll(filepath.Join(scan.Dir, bucket), 0o700); err != nil {
-					return c.Fail("Could not create scan state directories: " + err.Error())
-				}
-			}
-			return c.JSON(map[string]any{
-				"success": true, "scan_id": scan.ScanID, "target": scan.Target,
-				"scan_mode": scan.ScanMode, "dir": scan.Dir,
-			})
-		})
-}
+// --- scan -------------------------------------------------------------------
 
 var nmapPortRe = regexp.MustCompile(`(?s)<port\s+protocol="([^"]+)"\s+portid="(\d+)"[^>]*>.*?<state\s+state="([^"]+)"[^>]*/>.*?<service\s+name="([^"]*)"(?:[^>]*?product="([^"]*)")?(?:[^>]*?version="([^"]*)")?[^>]*/>`)
 
@@ -780,6 +683,21 @@ Modes:
 			target := strings.TrimSpace(c.Str("target"))
 			if target == "" {
 				return c.Fail("target is required")
+			}
+			scan, err := c.RootStore().EnsureScan()
+			if err != nil {
+				return c.Fail("Could not prepare scan state: " + err.Error())
+			}
+			if strings.TrimSpace(scan.Target) == "" {
+				if err := c.RootStore().SetScanTargetIfEmpty(target); err != nil {
+					return c.Fail("Could not record scan target: " + err.Error())
+				}
+				scan.Target = target
+			}
+			if bound, err := c.RootStore().BoundScan(); err == nil && strings.TrimSpace(scan.Target) != "" {
+				if host := scope.NormalizeHost(target); host != "" && !bound.Scope().Permits(host) {
+					return c.Fail("scan target is outside this session's authorized scope (" + scan.Target + "); use the authorized target or start a new session for a different target")
+				}
 			}
 			timeoutS := int(c.Num("timeout", 300))
 			if timeoutS < 30 {

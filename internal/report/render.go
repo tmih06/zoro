@@ -249,7 +249,7 @@ var severityOrder = map[string]int{
 	"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4, "informational": 4,
 }
 
-// RenderFinalReportMarkdown renders the finish_scan payload.
+// RenderFinalReportMarkdown renders the automatic final report payload.
 func RenderFinalReportMarkdown(payload FinalReport) string {
 	sorted := append([]Report{}, payload.Findings...)
 	sort.SliceStable(sorted, func(i, j int) bool {

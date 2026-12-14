@@ -4,7 +4,7 @@ package evidence
 // vocabulary in one place: tool-result capture, binary capture, retention
 // (newest 50 files, lexicographic), evidence grounding (verbatim 20-char
 // excerpt in the newest 20 captures), and the proof regex predicates shared
-// by report claim checks and the finish_scan gate.
+// by report claim checks and unfinished-gap disclosure.
 
 import (
 	"fmt"
@@ -204,7 +204,7 @@ var (
 	}
 )
 
-// HasProofMarker reports concrete exploit proof in text (finish_scan gate).
+// HasProofMarker reports concrete exploit proof in text (unfinished-gap disclosure).
 func HasProofMarker(text string) bool { return proofMarkerRe.MatchString(text) }
 
 // HasImpactIntegrity reports demonstrated state-change vocabulary.

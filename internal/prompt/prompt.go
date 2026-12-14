@@ -262,8 +262,8 @@ Core defaults:
 - Prove findings with reproducible evidence and a baseline where applicable.
 - Record negative/partial coverage as well as findings.
 - Use native ompig-slim tools for ordinary shell, file, search, and web work;
-  scan state is plain JSON under the returned scan dir. Deferred zoro tools are
-  only for scan execution/lifecycle, safe fetch, verification probes,
+  scan state is plain JSON under the session scan workspace. Deferred zoro
+  tools are only for scan execution, safe fetch, verification probes,
   validated report creation, egress declarations, persistent terminals, and TOTP.
 
 Reference index:
@@ -288,6 +288,7 @@ func SkillPromptEntry(agentDir string) map[string]any {
 type PromptOptions struct {
 	Target       string
 	ScanMode     string
+	ScanDir      string
 	IsWhitebox   bool
 	IsDiffScoped bool
 }
@@ -295,7 +296,7 @@ type PromptOptions struct {
 // BuildSystemPrompt renders only zoro's overlay section; ompig-slim owns the
 // base prompt, tool declarations, context files, and native skill catalog.
 func BuildSystemPrompt(opts PromptOptions) string {
-	targets := "- (no scan is bound yet — when the operator names a target, call `start_scan` and treat that target list as authoritative)"
+	targets := "- (not yet inferred — the operator-named target in this conversation is authoritative)"
 	if strings.TrimSpace(opts.Target) != "" {
 		var lines []string
 		for _, t := range strings.Split(opts.Target, "\n") {
@@ -307,5 +308,10 @@ func BuildSystemPrompt(opts PromptOptions) string {
 			targets = strings.Join(lines, "\n")
 		}
 	}
-	return strings.Replace(promptTemplate, "__ZORO_TARGETS__", targets, 1)
+	rendered := strings.Replace(promptTemplate, "__ZORO_TARGETS__", targets, 1)
+	scanDir := strings.TrimSpace(opts.ScanDir)
+	if scanDir == "" {
+		scanDir = ".zoro (available after the first agent turn)"
+	}
+	return strings.Replace(rendered, "__ZORO_SCAN_DIR__", scanDir, 1)
 }

@@ -72,10 +72,8 @@ func Register(e *sdk.Extension, ex executor.Executor) {
 // registerAll wires every tool through the registrar seam. The order is the
 // stable manifest order asserted by validation and smoke.
 func registerAll(r registrar, ex executor.Executor) {
-	regStartScan(r)
 	regScan(r, ex)
 	regReportTools(r)
-	regFinishScan(r, ex)
 	regTerminal(r, ex)
 	regFetchURL(r, ex)
 	regVerifyTools(r, ex)
@@ -85,11 +83,9 @@ func registerAll(r registrar, ex executor.Executor) {
 
 // ZoroToolNames lists every tool this extension registers, in registration order.
 var ZoroToolNames = []string{
-	"start_scan",
 	"scan",
 	"create_vulnerability_report",
 	"create_dependency_report",
-	"finish_scan",
 	"terminal",
 	"fetch_url",
 	"verify_sqli",

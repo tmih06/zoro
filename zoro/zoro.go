@@ -3,13 +3,13 @@ package zoro
 // Zoro — adversarial security-testing overlay for ompig-slim: a Go-native
 // PiG extension plugin.
 //
-// There is no slash command, mode switch, or first-prompt capture. The
+// There is no slash command, mode switch, or scan lifecycle ceremony. The
 // container is the pentest harness, and loading the plugin simply adds a
 // compact authorized-testing section to ompig-slim's ordinary chat loop,
 // contributes the zoro skill/roles, keeps zoro tools deferred behind
-// codemode/tool_search, and applies scan guardrails. Scan state is explicit:
-// the model calls start_scan when the operator names an authorized target.
-// Session shutdown closes any live scan and zoro-owned terminals.
+// codemode/tool_search, maintains one implicit scan workspace per session,
+// and applies scope guardrails. Session shutdown closes zoro-owned terminals
+// and leaves the session scan resumable.
 //
 // This file is the thin host adapter around ompig-slim lifecycle events.
 
@@ -18,11 +18,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
 	"github.com/tmih06/zoro/internal/executor"
 	"github.com/tmih06/zoro/internal/prompt"
+	"github.com/tmih06/zoro/internal/scope"
 	"github.com/tmih06/zoro/internal/session"
 	"github.com/tmih06/zoro/internal/tools"
 )
@@ -67,7 +69,7 @@ func Extension() *sdk.Extension {
 			return nil, nil
 		}
 		executor.Default().CloseTerminals(b.Scope.Store.StateRoot())
-		b.Scope.Store.EndScan()
+		refreshFinalReport(b)
 		return nil, nil
 	})
 
@@ -83,12 +85,112 @@ func beforeAgentStart(ctx sdk.Context, data map[string]any) (any, error) {
 	}
 	ensureDiscoveryTools(ctx)
 	opts := prompt.PromptOptions{}
-	if active := b.Scope.Store.ActiveScan(); active != nil {
-		opts.Target = active.Target
-		opts.ScanMode = active.ScanMode
+	if scan, err := b.Scope.Store.EnsureScan(); err == nil {
+		if text, _ := data["prompt"].(string); text != "" {
+			if target := inferAuthorizedTarget(text); target != "" {
+				_ = b.Scope.Store.SetScanTargetIfEmpty(target)
+			}
+			if scanMode := inferScanMode(text); scanMode != "" {
+				_ = b.Scope.Store.SetScanMode(scanMode)
+			}
+			if updated := b.Scope.Store.ActiveScan(); updated != nil {
+				scan = updated
+			}
+		}
+		opts.Target = scan.Target
+		opts.ScanMode = scan.ScanMode
+		opts.ScanDir = scan.Dir
 	}
+	refreshFinalReport(b)
 	injectPromptOverlay(data, prompt.BuildSystemPrompt(opts))
 	return nil, nil
+}
+
+// refreshFinalReport keeps final-report artifacts current without a finish
+// tool. It is deliberately cheap and best-effort: ordinary conversation does
+// not generate a report, while any coverage/degradation/filed-finding state
+// does. Open follow-ups and unfiled proof notes remain visible as gaps.
+func refreshFinalReport(b session.BoundScope) {
+	bound, err := b.Scope.Store.BoundScan()
+	if err != nil || !tools.HasFinalReportInput(bound) {
+		return
+	}
+	_ = tools.WriteFinalReport(bound, b.SessionFile,
+		"Authorized security test session. See findings, coverage, and open follow-ups for current status.")
+}
+
+var targetKeywordRe = regexp.MustCompile(`\b(target|scope|authoriz\w*|scan|pentest|test|security|assess|audit|vulnerab\w*|exploit|recon)\b`)
+
+var targetFileSuffixes = []string{
+	".json", ".md", ".go", ".py", ".txt", ".yaml", ".yml", ".toml", ".xml",
+	".html", ".htm", ".js", ".ts", ".tsx", ".jsx", ".css", ".lock", ".mod",
+}
+
+func plausibleTargetHost(host string) bool {
+	host = strings.ToLower(strings.TrimSpace(host))
+	if host == "" || host == "localhost" {
+		return false
+	}
+	for _, suffix := range targetFileSuffixes {
+		if strings.HasSuffix(host, suffix) {
+			return false
+		}
+	}
+	return true
+}
+
+// inferAuthorizedTarget conservatively derives session scope from operator
+// text. It only accepts hosts on lines that explicitly talk about targeting,
+// authorization, scanning, or testing, plus bare target-only lines. Random
+// documentation links and filenames in ordinary discussion do not widen scope.
+func inferAuthorizedTarget(text string) string {
+	seen := map[string]bool{}
+	var out []string
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		lower := strings.ToLower(line)
+		explicit := targetKeywordRe.MatchString(lower) || strings.Contains(lower, "attack surface")
+		bareTargetLine := len(line) <= 120 && len(strings.Fields(line)) <= 3
+		if !explicit && !bareTargetLine {
+			continue
+		}
+		for _, host := range scopeHostsInProse(line) {
+			if !plausibleTargetHost(host) || seen[host] {
+				continue
+			}
+			seen[host] = true
+			out = append(out, host)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+// inferScanMode recognizes explicit operator depth wording. Absent wording
+// leaves the workspace default of standard.
+func inferScanMode(text string) string {
+	lower := strings.ToLower(text)
+	switch {
+	case strings.Contains(lower, "diff") || strings.Contains(lower, "white-box") || strings.Contains(lower, "whitebox"):
+		return "diff"
+	case strings.Contains(lower, "quick"):
+		return "quick"
+	case strings.Contains(lower, "deep"):
+		return "deep"
+	case strings.Contains(lower, "standard"):
+		return "standard"
+	default:
+		return ""
+	}
+}
+
+// scopeHostsInProse is a tiny indirection so target inference uses the same
+// host extraction/normalization rules as the scope package without exposing a
+// second regex dialect here.
+func scopeHostsInProse(text string) []string {
+	return scope.HostsInProse(text)
 }
 
 // ensureDiscoveryTools activates only ompig-slim's existing tool-discovery
@@ -163,6 +265,18 @@ func captureToolResult(ctx sdk.Context, data map[string]any) {
 		return
 	}
 	bound.Evidence().CaptureToolResult(data)
+	if refreshesFinalReport(toolName) {
+		refreshFinalReport(b)
+	}
+}
+
+func refreshesFinalReport(toolName string) bool {
+	switch toolName {
+	case "write", "edit", "multi_edit", "bash", "terminal", "codemode",
+		"create_vulnerability_report", "create_dependency_report", "register_egress":
+		return true
+	}
+	return false
 }
 
 // --- baked asset installation ---------------------------------------------------

@@ -78,8 +78,9 @@ func TestReportGoldenScenario(t *testing.T) {
 		"contextual_cvss_reasoning": "used in request handling",
 		"fixed_version":             "4.17.21",
 	})
-	finish := capReg.scanHandlers["finish_scan"]
-	_ = finish(&hostCall{params: map[string]any{"executive_summary": "golden run"}, caller: "golden"}, bound)
+	if err := WriteFinalReport(bound, "session.jsonl", "golden run"); err != nil {
+		t.Fatal(err)
+	}
 
 	for _, name := range []string{"vuln-0001.json", "vuln-0001.md", "dep-0001.json", "dep-0001.md",
 		"final-report.json", "final-report.md", "final-report.sarif"} {
@@ -119,5 +120,31 @@ func TestReportGoldenScenario(t *testing.T) {
 				t.Errorf("%s mismatch:\n got: %s\nwant: %s", name, oNorm, gNorm)
 			}
 		}
+	}
+}
+
+func TestWriteFinalReportUsesNativeExecutiveSummary(t *testing.T) {
+	bound := boundForTest(t)
+	if err := os.WriteFile(filepath.Join(bound.Dir(), "notes", "note-x.json"), []byte(`{"id":"note-x","title":"x","content":"y","category":"general","agent":"root","createdAt":"2026-01-01T00:00:00.000Z","updatedAt":"2026-01-01T00:00:00.000Z"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bound.Dir(), "executive-summary.md"), []byte("native executive summary"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteFinalReport(bound, "session.jsonl", "fallback"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(bound.Dir(), "final-report.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload struct {
+		ExecutiveSummary string `json:"executive_summary"`
+	}
+	if err := json.Unmarshal(data, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.ExecutiveSummary != "native executive summary" {
+		t.Fatalf("summary = %q", payload.ExecutiveSummary)
 	}
 }

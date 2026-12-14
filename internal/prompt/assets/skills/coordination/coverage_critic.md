@@ -10,7 +10,7 @@ Hunters grade their own homework if you let them. After every hunter wave, spawn
 ## When to Run
 
 - After **every** hunter wave, before the next wave is dispatched.
-- Before `finish_scan`, unconditionally — the last wave gets a critic too.
+- Before treating the engagement as complete, unconditionally — the last wave gets a critic too.
 - Quick mode: exactly one hunter wave + one critic pass. No loop, no second wave — the critic's output is the final gap list.
 
 ## What the Critic Checks

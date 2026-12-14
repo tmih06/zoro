@@ -2,12 +2,13 @@ package tools
 
 import (
 	"encoding/json"
-	"github.com/tmih06/zoro/internal/store"
+	"os"
+	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 
 	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	"github.com/tmih06/zoro/internal/store"
 )
 
 type recordingRegistrar struct {
@@ -39,7 +40,7 @@ func TestRegistrationGolden(t *testing.T) {
 	}
 	wantGated := map[string]bool{
 		"create_vulnerability_report": true, "create_dependency_report": true,
-		"finish_scan": true, "register_egress": true,
+		"register_egress": true,
 	}
 	gotGated := map[string]bool{}
 	for name, g := range r.gated {
@@ -52,8 +53,6 @@ func TestRegistrationGolden(t *testing.T) {
 	}
 	// Spot-check schemas byte-shape: required fields survive registration.
 	for tool, wantReq := range map[string][]string{
-		"start_scan":      {"target"},
-		"finish_scan":     {"executive_summary"},
 		"register_egress": {"hosts", "purpose"},
 	} {
 		schema := r.schemas[tool]
@@ -102,39 +101,37 @@ func TestHandlerViaHostCall(t *testing.T) {
 	}
 }
 
-func TestStartScanIsExplicitAndRootOnly(t *testing.T) {
+func TestImplicitScanWorkspaceLifecycle(t *testing.T) {
 	st := store.NewStore(t.TempDir(), "k")
-	capReg := &handlerCapture{handlers: map[string]Handler{}, scanHandlers: map[string]ScanHandler{}}
-	registerAll(capReg, newScriptedExecutor())
-	start := capReg.handlers["start_scan"]
-	if start == nil {
-		t.Fatal("start_scan handler not captured")
+	scan, err := st.EnsureScan()
+	if err != nil {
+		t.Fatal(err)
 	}
-	out := start(&hostCall{params: map[string]any{"target": "example.com", "scan_mode": "quick"}, root: st})
-	var first map[string]any
-	if err := json.Unmarshal([]byte(out), &first); err != nil || first["success"] != true {
-		t.Fatalf("start_scan = %v (%s)", err, out)
+	if scan.Target != "" || scan.ScanMode != "standard" {
+		t.Fatalf("initial scan = %+v", scan)
 	}
-	if st.ActiveScan() == nil || st.ActiveScan().Target != "example.com" || st.ActiveScan().ScanMode != "quick" {
-		t.Fatalf("active scan = %+v", st.ActiveScan())
+	for _, bucket := range []string{"notes", "coverage", "artifacts", "attack-path", "signals", "candidates", "verdicts", "degradation", "threat-models", "reports", "egress"} {
+		if fi, err := os.Stat(filepath.Join(scan.Dir, bucket)); err != nil || !fi.IsDir() {
+			t.Fatalf("bucket %s missing: %v", bucket, err)
+		}
 	}
-	out = start(&hostCall{params: map[string]any{"target": "other.example"}, root: st, child: true})
-	if !strings.Contains(out, "root agent") {
-		t.Fatalf("child start_scan not rejected: %s", out)
+	if err := st.SetScanTargetIfEmpty("example.com"); err != nil {
+		t.Fatal(err)
 	}
-	out = start(&hostCall{params: map[string]any{"target": "other.example"}, root: st})
-	if !strings.Contains(out, "already active") {
-		t.Fatalf("second start_scan not gated: %s", out)
+	if err := st.SetScanTargetIfEmpty("other.example"); err != nil {
+		t.Fatal(err)
 	}
-	out = start(&hostCall{params: map[string]any{"target": "other.example", "force": true}, root: st})
-	var second map[string]any
-	if err := json.Unmarshal([]byte(out), &second); err != nil || second["success"] != true || second["scan_id"] == first["scan_id"] {
-		t.Fatalf("forced restart = %v (%s)", err, out)
+	if got := st.ActiveScan().Target; got != "example.com" {
+		t.Fatalf("target overwritten: %q", got)
+	}
+	again, err := st.EnsureScan()
+	if err != nil || again.ScanID != scan.ScanID {
+		t.Fatalf("EnsureScan reopened workspace: %+v err=%v", again, err)
 	}
 }
 
 func TestZoroToolDefinitionDeferred(t *testing.T) {
-	def := zoroToolDefinition("finish_scan", "Finish Scan", "desc", sdk.Schema{}, true, func(c Call, _ *store.Scan) string { return "ok" })
+	def := zoroToolDefinition("scan", "Scan", "desc", sdk.Schema{}, true, func(c Call, _ *store.Scan) string { return "ok" })
 	if def.Exposure != sdk.ToolExposureDeferred {
 		t.Fatalf("exposure = %q", def.Exposure)
 	}

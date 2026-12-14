@@ -37,7 +37,7 @@ Either way you write it with the least information anyone on this scan will ever
 
 ## Reconcile Coverage Before Finishing
 
-Coverage entries are shared and mutable. Before `finish_scan`, read the coverage JSON files with `outcome="needs_follow_up"`: each one is either work you still owe or a row somebody already resolved without updating. Assign the former to a subagent and have it edit the existing entry rather than recording a second one — a stale open item sitting next to its own resolution is worse than either alone.
+Coverage entries are shared and mutable. Before treating work as complete, read the coverage JSON files with `outcome="needs_follow_up"`: each one is either work you still owe or a row somebody already resolved without updating. Assign the former to a subagent and have it edit the existing entry rather than recording a second one — a stale open item sitting next to its own resolution is worse than either alone.
 
 ## Agent Architecture
 
@@ -99,7 +99,7 @@ Complex findings warrant specialized subagents:
 
 When all agents report completion:
 
-1. Collect and deduplicate findings across agents
-2. Assess overall security posture
-3. Compile executive summary with prioritized recommendations
-4. Invoke finish tool with final report
+1. Collect and deduplicate findings across agents.
+2. Assess overall security posture.
+3. Reconcile coverage, threat-model amendments, and unfinished proof notes.
+4. Write or update `$SCAN_DIR/executive-summary.md` with prioritized recommendations using the native `write`/`edit` tools. Zoro automatically uses that file in the rolling `final-report.*`; there is no finish tool or closeout command.

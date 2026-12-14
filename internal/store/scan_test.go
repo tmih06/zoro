@@ -220,12 +220,4 @@ func TestStoreRoundTrip(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(sst.Dir(), "reports", "vuln-0001.md")); err != nil {
 		t.Fatalf("report md sibling: %v", err)
 	}
-	// EndScan rotates active.json and stamps ended.json.
-	st.EndScan()
-	if st.ActiveScan() != nil {
-		t.Fatal("scan must be ended")
-	}
-	if _, err := os.Stat(filepath.Join(scan.Dir, "ended.json")); err != nil {
-		t.Fatalf("ended.json: %v", err)
-	}
 }

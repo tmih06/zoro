@@ -2,7 +2,7 @@
 
 Adversarial security-testing overlay for [ompig-slim](https://github.com/tmih06/ompig-slim) — a Go-native PiG extension plugin, container-first.
 
-Loading zoro keeps ompig-slim's normal back-and-forth chat harness while adding an authorized-pentest overlay — there is no slash command, mode switch, or first-prompt capture. Native ompig-slim tools stay available; zoro adds a compact prompt overlay, one on-demand methodology skill, native specialist roles, explicit shared scan state, verification helpers, reporting gates, and safety guardrails.
+Loading zoro keeps ompig-slim's normal back-and-forth chat harness while adding an authorized-pentest overlay — there is no slash command, mode switch, or scan startup trigger. Native ompig-slim tools stay available; zoro adds a compact prompt overlay, one on-demand methodology skill, native specialist roles, an implicit shared scan workspace, verification helpers, automatic reporting, and safety guardrails.
 
 > **Authorized use only.** This plugin runs real offensive tooling (nmap, sqlmap, nuclei, hydra, …) against the target you name. Point it at systems you own or have written permission to test.
 
@@ -16,7 +16,7 @@ host                                  zoro:latest container
 ./run.sh  ──docker run -it──►  ompig-slim (pinned v0.3.3-beta.776, baked)
   mounts $PWD at /workspace      zoro plugin (Go, pre-installed)
   ~/.pi in zoro-home volume      pentest toolchain (nmap, nuclei, …)
-                                 explicit start_scan binds shared state
+                                 implicit per-session scan workspace
 ```
 
 The image is baked with:
@@ -31,10 +31,10 @@ The image is baked with:
 The remastered extension follows ompig-slim's tool-selection model instead of shadowing it:
 
 - **0 zoro tools are directly declared** when the extension loads. The previous design exposed 47 zoro tools at once.
-- Only **14** zoro tools remain, all deferred in a `zoro` namespace. They are callable through `codemode` and discoverable through `tool_search` when a model wants a narrow direct loadout.
-- Scan state is plain JSON under the scan directory returned by `start_scan`. Notes, coverage, artifacts, attack paths, signals, candidates, verdicts, degradations, threat models, and report revisions use native `read`/`write`/`edit` instead of zoro CRUD tools.
+- Only **12** zoro tools remain, all deferred in a `zoro` namespace. They are callable through `codemode` and discoverable through `tool_search` when a model wants a narrow direct loadout.
+- Scan state is plain JSON under the implicit scan workspace shown in the prompt. Notes, coverage, artifacts, attack paths, signals, candidates, verdicts, degradations, threat models, and report revisions use native `read`/`write`/`edit` instead of zoro CRUD tools.
 - Native `read`, `bash`, `grep`, `find`, `edit`, `write`, `web_search`, `todo`, `new_subagent`, and `codemode` remain active. Zoro no longer disables them or duplicates them.
-- Measured first-turn system prompt fell from **102,333 chars to 14,440 chars**; the zoro overlay itself is ~5 KB because methodology moved behind the skill index.
+- Measured first-turn system prompt fell from **102,333 chars to 14,456 chars**; the zoro overlay itself is ~5 KB because methodology moved behind the skill index.
 - Measured declared tools fell from **52 to 15**, and all 15 are native/orchestration tools; zoro-specific direct declarations fell from 47 to 0.
 - Specialist delegation now uses ompig-slim v0.3.3 built-ins directly: dynamic `pentest-*` `modelTags` roles, per-role system prompts, `new_subagent`, and `codemode`/`Promise.all` fan-in. Role children receive only nine selected native tools directly; zoro tools auto-activated by ompig-slim are hidden from provider declarations by the SDK's `PrepareLoadout` hook while remaining callable through `codemode`.
 - Methodology is still embedded and complete, but it is installed as one native `zoro-pentest` skill with per-topic references loaded just-in-time (including scan-state JSON schemas).
@@ -54,24 +54,22 @@ Your current directory is bind-mounted at `/workspace` — treat it as the read-
 
 If a newer image has been published to GHCR since you last pulled, `run.sh` compares digests at startup and asks before pulling it. Set `ZORO_NO_UPDATE_CHECK=1` to skip the check, or `./run.sh --build` to force a local build from this checkout.
 
-When ompig-slim opens, chat normally. Name the target and depth when you want testing to begin; the prompt tells the agent to call the deferred `start_scan` tool explicitly instead of treating an arbitrary first message as a scan:
+When ompig-slim opens, chat normally. There is no scan-start command or mode switch: zoro creates one implicit JSON scan workspace per session and conservatively binds the first operator-named target as scope. Name the target and depth when you want testing to begin:
 
 ```
 target.example, standard depth
 ```
 
-Scan depth selects the matching `scan_modes` reference: `quick`, `standard` (default), `deep`, or `diff` (white-box, scoped to a change). Each turn receives zoro's compact prompt section and the native `zoro-pentest` skill entry; no theme, session name, tool loadout, or scan lifecycle is forced. Session shutdown closes any live scan.
+Scan depth selects the matching `scan_modes` reference: `quick`, `standard` (default), `deep`, or `diff` (white-box, scoped to a change). Each turn receives zoro's compact prompt section and the native `zoro-pentest` skill entry; no theme, session name, tool loadout, slash command, or scan lifecycle is forced. The same ompig conversation is the scan workspace, and resuming it reuses the same scan state. Zoro writes rolling `final-report.json/.md/.sarif` artifacts automatically when scan state exists and uses the agent-written `executive-summary.md` when present; there is no finish ceremony.
 
-## Deferred zoro tools (14)
+## Deferred zoro tools (12)
 
 These are the only custom tools worth the token/search surface: each does runtime work, safety enforcement, deterministic verification, or validated report construction that native file/shell tools cannot replace with a small amount of guidance. They are intentionally **not** direct declarations; call them from `codemode` or load a small subset with `tool_search`.
 
 | Tools | Purpose |
 | --- | --- |
-| `start_scan` | Explicitly bind the authorized target/depth and create the shared JSON scan-state workspace |
 | `scan` | Structured nmap/nuclei/recon-sweep wrapper with parsed output |
 | `create_vulnerability_report` / `create_dependency_report` | File findings with validation, evidence grounding, CVSS scoring, dedupe, and JSON/Markdown rendering |
-| `finish_scan` | Close the scan, enforce completion gates, and write `final-report.json/.md/.sarif` |
 | `terminal` | Persistent interactive shell for stateful tools |
 | `fetch_url` | SSRF-guarded external-intel fetch; no redirects, injection-sanitized |
 | `verify_sqli` / `verify_ssti` / `verify_path_traversal` / `verify_timing` / `diff_probe` | Controlled exploit verification using baseline-vs-probe differentials |
@@ -137,14 +135,15 @@ scans/<scanId>/
   attack-path/ degradation/ plan.json
   threat-models/<slug>.json
   reports/vuln-NNNN.json     -> filed report (+ vuln-NNNN.md sibling; CVSS v3.1 computed)
-  final-report.json          -> finish_scan payload (+ .md, .sarif; includes metrics)
+  executive-summary.md       -> optional agent-written summary source
+  final-report.json          -> automatic rolling report payload (+ .md, .sarif; includes metrics)
 ```
 
-`finish_scan` embeds duration, main-session tokens/cost, and accumulated subagent usage parsed from session transcripts. Evidence grounding is fed by a `tool_result` hook that captures recent bash/scan/terminal output into `raw-output/` — filed evidence must quote it verbatim.
+The automatic final report embeds duration, main-session tokens/cost, and accumulated subagent usage parsed from session transcripts. Evidence grounding is fed by a `tool_result` hook that captures recent bash/scan/terminal output into `raw-output/` — filed evidence must quote it verbatim.
 
 ## Guardrails
 
-Zoro always blocks destructive shell commands and the unsafe native `read` URL branch; once `start_scan` binds a target, it also blocks out-of-scope egress. Unlike the old design, it does **not** block native ompig-slim file/search/edit/web tools generally; zoro is an overlay over the host harness, not a replacement for it.
+Zoro always blocks destructive shell commands and the unsafe native `read` URL branch; once the operator-named target is bound, it also blocks out-of-scope egress. Unlike the old design, it does **not** block native ompig-slim file/search/edit/web tools generally; zoro is an overlay over the host harness, not a replacement for it.
 
 ## Layout
 
@@ -156,8 +155,8 @@ sandbox/                tools-apt.txt / tools-pip.txt / tempmail.py
 cmd/zoro/               standalone extension binary
 zoro/                   plugin assembly: Extension factory and host adapter
 internal/
-  tools/                14 deferred runtime/security tool handlers over the dispatch seam
-  store/                .zoro store lifecycle + bound Scan handle
+  tools/                12 deferred runtime/security tool handlers over the dispatch seam
+  store/                .zoro scan-workspace store + bound Scan handle
   report/               typed report module, validation, transitions, renderers, CVSS/CWE
   scope/                host-scope policy module
   evidence/             evidence capture/retention/grounding
@@ -165,7 +164,7 @@ internal/
   session/              per-session scoping + agent-dir resolution
   prompt/               compact overlay builder + embedded skill/role/theme assets
   params/               leaf helpers
-scripts/smoke.py        fake-model E2E for overlay/deferred tools/native roles/gates/reporting
+scripts/smoke.py        fake-model E2E for overlay/deferred tools/native roles/workspace/reporting
 scripts/fetch-ompig-release.sh
 ```
 
@@ -210,7 +209,7 @@ scripts/bump-ompig.sh v0.4.0 0.4.0-zoro.1
 - **No Docker routing layer.** Execution is direct; the container created by `run.sh` is the boundary.
 - **ompig-slim remains the tool owner.** Zoro customizes behavior through extension points rather than replacing the base prompt, native tools, native skill system, or ordinary shell/file/web workflows.
 - **State root `.zoro/`**, scratch `/tmp/zoro-scratch`, target mount `/workspace`.
-- **No mode lifecycle.** `start_scan` is the explicit scan-state boundary; session shutdown only closes live scan state and terminals.
+- **No scan lifecycle ceremony.** There is no start/finish scan tool; the session owns one scan workspace, shutdown closes zoro terminals, and final-report artifacts are refreshed automatically.
 - **Metrics** come from parsing ompig-slim JSONL transcripts.
 - **`NormalizePath`** applies UUID/OID segment rules before the numeric rule.
 - **`BoundOutput`** keeps timeout/binary evidence rules.
