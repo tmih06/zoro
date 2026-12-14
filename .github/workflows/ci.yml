@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 env:
-  OMPIG_REF: v0.3.2
+  OMPIG_REF: v0.3.3-beta.776
 
 jobs:
   check:
@@ -44,7 +44,7 @@ jobs:
           PIG_HOME: ${{ runner.temp }}/pighome
         run: make validate OMPIG_SLIM_BIN="$RUNNER_TEMP/ompig-slim-bin"
 
-      - name: Fake-model E2E smoke (/zoro → guard → gate → report → finish)
+      - name: Fake-model E2E smoke (regular chat → implicit workspace → guard → report → automatic final report)
         env:
           PIG_HOME: ${{ runner.temp }}/pighome
         run: OMPIG_SLIM_BIN="$RUNNER_TEMP/ompig-slim-bin" make smoke
@@ -75,7 +75,7 @@ jobs:
           echo "ompig-slim in image: $version"
           test "$version" = "${OMPIG_REF#v}"
 
-      - name: Baked plugin validates (47 tools, /zoro)
+      - name: Baked plugin validates (zero zoro tools, no commands/session-start)
         run: |
           set -euo pipefail
           docker run --rm zoro:ci install /opt/zoro/zoro --validate-only --json > /tmp/validate.json
@@ -83,10 +83,11 @@ jobs:
           import json
           d = json.load(open("/tmp/validate.json"))
           assert d["valid"], d
-          assert len(d["tools"]) == 47, d["tools"]
-          assert d["commands"] == ["zoro"], d["commands"]
-          assert "tool_call" in d["handlers"] and "before_agent_start" in d["handlers"], d["handlers"]
-          print("zoro plugin valid: 47 tools", d["commands"])
+          assert len(d.get("tools", [])) == 0, d.get("tools")
+          assert not d.get("commands"), d.get("commands")
+          assert "tool_call" in d["handlers"] and "before_agent_start" in d["handlers"] and "resources_discover" in d["handlers"], d["handlers"]
+          assert "session_start" not in d["handlers"], d["handlers"]
+          print("zoro plugin valid: zero zoro tools, no commands/session-start")
           PY
 
       - name: Toolchain sweep
@@ -99,31 +100,42 @@ jobs:
                      hydra john medusa ncrack patator wfuzz gobuster dirsearch nikto \
                      searchsploit enum4linux nxc enum4linux-ng smbmap jwt_tool paramspider \
                      wpscan masscan rustscan binwalk steghide exiftool foremost onesixtyone \
-                     arp-scan nbtscan proxychains4 tor socat python3 git jq curl wget openssl tempmail keytool; do
+                     arp-scan nbtscan proxychains4 tor socat tmux python3 git jq curl wget openssl tempmail keytool zoro-tool zoro-install-assets; do
               command -v "$t" >/dev/null || { echo "MISSING: $t"; exit 1; }
             done
             echo "all tools present"
             test "$(command -v httpx)" = "/usr/local/bin/httpx"
             echo "httpx resolves to ProjectDiscovery build"
+            zoro-tool scan --help | grep -q "recon-sweep"
+            zoro-tool report --help | grep -q "scan_dir"
+            zoro-install-assets --help | grep -q "asset-root"
+            zoro-tool totp JBSWY3DPEHPK3PXP | grep -q "\"success\":true"
+            sid=$(zoro-tool terminal spawn --command cat | python3 -c "import sys,json; print(json.load(sys.stdin)[\"session_id\"])")
+            zoro-tool terminal send "$sid" ZORO_IMAGE_MARK >/dev/null
+            sleep 0.2
+            zoro-tool terminal read "$sid" | grep -q ZORO_IMAGE_MARK
+            zoro-tool terminal kill "$sid" >/dev/null
+            echo "zoro-tool helpers execute"
             semgrep --version >/dev/null
             echo "semgrep executes"
           '
 
-      - name: Baked agent config
+      - name: Baked native role config
         run: |
           set -euo pipefail
           docker run --rm zoro:ci shell -c '
             set -e
-            ls ~/.pi/agent/agents/pentest-recon.md ~/.pi/agent/agents/pentest-hunter.md \
-               ~/.pi/agent/agents/pentest-validator.md ~/.pi/agent/agents/pentest-privesc.md \
-               ~/.pi/agent/agents/pentest-pivot.md ~/.pi/agent/agents/pentest-reporter.md
+            ls ~/.pi/agent/prompts/pentest-recon.md ~/.pi/agent/prompts/pentest-hunter.md ~/.pi/agent/prompts/pentest-validator.md ~/.pi/agent/prompts/pentest-privesc.md ~/.pi/agent/prompts/pentest-pivot.md ~/.pi/agent/prompts/pentest-reporter.md
+            test ! -e ~/.pi/agent/agents/pentest-recon.md
             grep -q "\"/opt/zoro/zoro\"" ~/.pi/agent/settings.json
+            grep -q "\"pentest-recon\": \"@default\"" ~/.pi/agent/settings.json
+            grep -q "\"systemPrompt\": \"/home/agent/.pi/agent/prompts/pentest-recon.md\"" ~/.pi/agent/settings.json
             grep -q "\"enabled\": true" ~/.pi/agent/subagents.json
-            echo "baked config OK"
+            echo "baked native role config OK"
           '
 
       - name: Fake-model E2E inside the image
         run: |
           set -euo pipefail
-          docker run --rm -v "$PWD/scripts/smoke.py:/tmp/smoke.py:ro" zoro:ci \
+          docker run --rm -v "$PWD/scripts/smoke.py:/tmp/smoke.py:ro" -v "$PWD/scripts/zoro_runtime.py:/tmp/zoro_runtime.py:ro" zoro:ci \
             shell -c 'python3 /tmp/smoke.py /usr/local/bin/ompig-slim /opt/zoro/zoro'

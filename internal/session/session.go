@@ -41,6 +41,42 @@ func hasActiveSession(root, key string) bool {
 	return false
 }
 
+// subagentOwnerTranscript resolves ompig-slim's transcript layout:
+// <session-dir>/<root>.jsonl with children below <session-dir>/subagents/<id>/.
+// Nested children recurse through their parent transcript to the outermost owner.
+func subagentOwnerTranscript(transcript string) string {
+	current := filepath.Clean(transcript)
+	for {
+		owner := directSubagentOwnerTranscript(current)
+		if owner == "" {
+			return ""
+		}
+		if directSubagentOwnerTranscript(owner) == "" {
+			return owner
+		}
+		current = owner
+	}
+}
+
+func directSubagentOwnerTranscript(transcript string) string {
+	dir := filepath.Dir(filepath.Clean(transcript))
+	for {
+		parent := filepath.Dir(dir)
+		if filepath.Base(parent) == "subagents" {
+			id := filepath.Base(dir)
+			rootDir := filepath.Dir(parent)
+			matches, err := filepath.Glob(filepath.Join(rootDir, "*_"+id+".jsonl"))
+			if err == nil && len(matches) > 0 {
+				return matches[0]
+			}
+		}
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
+}
+
 // attachedChildren memoizes child -> owner resolution for this process.
 var attachedChildren = struct {
 	sync.RWMutex
@@ -76,6 +112,18 @@ func resolveScope(cwd, file, id string) SessionScope {
 			ownKey := store.SessionKeyFor(transcript)
 			if hasSessionDir(root, ownKey) {
 				return SessionScope{ProjectRoot: root, Key: ownKey, Store: store.NewStore(root, ownKey)}
+			}
+			// ompig-slim stores subagent transcripts below subagents/<owner-id>/,
+			// not below the owner transcript's filename.
+			if owner := subagentOwnerTranscript(transcript); owner != "" {
+				key := store.SessionKeyFor(owner)
+				if hasActiveSession(root, key) {
+					sc := SessionScope{ProjectRoot: root, Key: key, Child: true, Store: store.NewStore(root, key)}
+					attachedChildren.Lock()
+					attachedChildren.m[childID] = sc
+					attachedChildren.Unlock()
+					return sc
+				}
 			}
 			// A nested specialist's transitive parent owns the scan.
 			ancestor := filepath.Dir(transcript)
@@ -138,26 +186,15 @@ func sessionIDOf(ctx sdk.Context) string {
 	return id
 }
 
-// callerAgent derives a stable agent identity from a session file path.
-func callerAgent(file string) string {
-	if file == "" {
-		return "agent"
-	}
-	base := filepath.Base(strings.ReplaceAll(file, "\\", "/"))
-	return strings.TrimSuffix(base, ".jsonl")
-}
-
-// CallerAgentFromFile derives the agent identity from a session file path.
-func CallerAgentFromFile(file string) string { return callerAgent(file) }
-
-// CallerAgent derives a stable agent identity from the calling session.
-func CallerAgent(ctx sdk.Context) string {
-	return callerAgent(sessionFileOf(ctx))
-}
-
-// AgentDir resolves ompig-slim's agent directory (~/.pi/agent, honoring
-// PIG_HOME as the config-root override ompig-slim itself uses for staging).
+// AgentDir resolves ompig-slim's agent directory (~/.pi/agent), honoring the
+// same coding-agent override environment variables as ompig-slim and then
+// PIG_HOME as the config-root override used for staging.
 func AgentDir() string {
+	for _, key := range []string{"OMPIG_SLIM_CODING_AGENT_DIR", "PIG_CODING_AGENT_DIR", "PI_CODING_AGENT_DIR"} {
+		if dir := os.Getenv(key); dir != "" {
+			return expandHome(dir)
+		}
+	}
 	if home := os.Getenv("PIG_HOME"); home != "" {
 		expanded := expandHome(home)
 		return filepath.Join(expanded, "agent")

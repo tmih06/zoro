@@ -83,7 +83,7 @@ Rules: numeric segments → `:id`; UUID/ULID/hash segments → `:id`; strip quer
 
 ### 8. Coverage recording
 
-`record_coverage` per surface — one entry per normalized route or service, not per raw URL. A surface nobody tested is indistinguishable from a surface nobody saw; the ledger is the difference.
+Write one coverage JSON entry per surface — one entry per normalized route or service, not per raw URL. A surface nobody tested is indistinguishable from a surface nobody saw; the ledger is the difference.
 
 ## Tech Fingerprint → Tool Parameters
 

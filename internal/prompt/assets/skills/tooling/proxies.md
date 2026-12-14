@@ -9,7 +9,7 @@ Reach for this when the *IP* is blocked, not the request shape. Symptoms:
 every request 403/429 regardless of payload, TCP RSTs after a burst, timeouts
 that started at a fixed moment, CAPTCHA walls, `curl` to the target fails while
 other hosts still work. If only some request patterns trip the WAF, that's a
-signature block — fix the request (timing/UA/payload), see `load_skill("tool_recovery")` first.
+signature block — fix the request (timing/UA/payload), read `references/tooling/tool_recovery.md` first.
 
 ## Reality check (validated 2026-10-01)
 
@@ -26,23 +26,20 @@ signature block — fix the request (timing/UA/payload), see `load_skill("tool_r
 
 The bash scope guard rejects commands containing literal hosts/IPs that are
 not the scan target — proxy sources, validators, and the proxies themselves
-all need `register_egress` BEFORE the commands below run. Entries are
-per-scan and shared, so check `list_egress` before re-registering:
+all need egress declarations BEFORE the commands below run. Entries are
+per-scan and shared, so read the scan's `egress/*.json` files before writing
+duplicates. Write one native JSON file per host under `$SCAN_DIR/egress/`
+using the `state_files.md` schema, for example:
 
-```text
-register_egress hosts=[
-  "api.proxyscrape.com", "proxylist.geonode.com", "raw.githubusercontent.com",
-  "api.ipify.org", "httpbin.org"
-] purpose="proxy list sources + validation endpoints"
+```json
+{"id":"egress-proxyscrape","host":"api.proxyscrape.com","purpose":"proxy_list_source","agent":"root","createdAt":"2026-01-02T15:04:05.000Z"}
 ```
 
-Then register each validated proxy before routing traffic through it:
-
-```text
-# one register_egress TOOL CALL per validated batch — it accepts bare
-# IPs and scheme://ip:port literals:
-register_egress hosts=["socks5h://1.2.3.4:1080", "203.0.113.9"] purpose="validated socks5 proxy for blocked egress"
-```
+Use bare hosts/IPs in `host` (no scheme or port). Declare the list sources and
+validation endpoints first: `api.proxyscrape.com`, `proxylist.geonode.com`,
+`raw.githubusercontent.com`, `api.ipify.org`, and `httpbin.org`. Then write one
+egress JSON for each validated proxy IP before routing traffic through it.
+Malformed, private, loopback, or metadata hosts are ignored by the guard.
 
 Loopback forwarders (`127.0.0.1` socat/tor listeners in §3/§5) never need
 registration — the guard always allows loopback literals.
@@ -189,7 +186,7 @@ exit IP is rejected instantly, the target runs an exit-list ban; go residential
 2. HTTPS targets need CONNECT or SOCKS — test it; "http proxy" doesn't imply it.
 3. Discard transparent proxies — they advertise your origin IP.
 4. Keep state in `/tmp/zoro-scratch` (`elite.txt`, `alive.txt`, `pxc.conf`) and
-   `create_note` the working egress so sibling agents reuse it — each agent
+   write the working egress as a note JSON file so sibling agents reuse it — each agent
    validating its own pool triples the block-detection surface.
 5. Drop one timing profile when rotating (see `tool_recovery`) — a fresh IP
    hitting the same burst rate gets banned in the same number of requests.

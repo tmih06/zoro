@@ -1,281 +1,270 @@
 package zoro
 
-// Zoro — adversarial security-testing mode for ompig-slim: a Go-native
+// Zoro — adversarial security-testing overlay for ompig-slim: a Go-native
 // PiG extension plugin.
 //
-// `/zoro` toggles pentest mode on/off. There is no Docker
-// routing layer: the whole engagement runs inside one zoro container image
-// (ompig-slim + this plugin + the pentest toolchain baked together), so
-// bash/terminal/python execute directly where the agent already lives. On
-// activation the pentest system prompt replaces the base prompt, the scan
-// toolset is activated, the pentest-red theme is applied, and the first
-// prompt after activation is captured as the scan target. Off (or session
-// shutdown) ends the scan; finish_scan keeps the mode on for discussion.
+// The container is the pentest harness. Loading the plugin adds a compact
+// authorized-testing section to ompig-slim's ordinary chat loop,
+// contributes the zoro skill/roles, maintains one implicit scan workspace per session,
+// and applies scope guardrails. Session shutdown refreshes final-report artifacts
+// and leaves the session scan resumable.
 //
-// This file is the thin host adapter: activation state lives in mode.go;
-// this file performs host effects (theme, tools, status, notifications)
-// from mode snapshots.
+// This file is the thin host adapter around ompig-slim lifecycle events.
 
 import (
-	"fmt"
+	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"time"
 
 	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
-	"github.com/tmih06/zoro/internal/executor"
-	"github.com/tmih06/zoro/internal/mode"
-	"github.com/tmih06/zoro/internal/params"
 	"github.com/tmih06/zoro/internal/prompt"
-	"github.com/tmih06/zoro/internal/report"
+	"github.com/tmih06/zoro/internal/scope"
 	"github.com/tmih06/zoro/internal/session"
-	"github.com/tmih06/zoro/internal/store"
-	"github.com/tmih06/zoro/internal/tools"
 )
-
-func zoroStatusText(total int64) string {
-	s := "◆ ZORO v" + report.Version
-	if total > 0 {
-		if total >= 1_000_000 {
-			s += fmt.Sprintf(" · Σ %.1fM", float64(total)/1_000_000)
-		} else {
-			s += fmt.Sprintf(" · Σ %dK", total/1000)
-		}
-	}
-	return s
-}
-
-type zoroExt struct {
-	mode *mode.Mode
-}
 
 // Extension is the factory ompig-slim loads (source form) or the standalone
 // binary runs (baked form).
 func Extension() *sdk.Extension {
-	z := &zoroExt{mode: mode.GlobalMode()}
 	e := sdk.New("zoro")
-	tools.Register(e, executor.Default())
-
-	handler := func(ctx sdk.Context, args string) error {
-		return z.toggle(ctx, args)
-	}
-	e.Command("zoro", "Toggle pentest security-testing mode (runs inside the zoro container). `/zoro <target> [depth]` starts the scan immediately; bare `/zoro` waits for the target in chat. Off: restores tools and ends the scan.", handler)
-
-	e.OnSessionStart(func(ctx sdk.Context, _ map[string]any) (any, error) {
-		installAssets(session.BindScope(ctx))
-		return nil, nil
+	e.OnEvent(sdk.EventResourcesDiscover, func(ctx sdk.Context, _ map[string]any) (any, error) {
+		agentDir := session.AgentDir()
+		result := map[string]any{}
+		skillPath := filepath.Join(agentDir, "skills", prompt.SkillName, "SKILL.md")
+		if _, err := os.Stat(skillPath); err == nil {
+			result["skillPaths"] = []string{skillPath}
+		}
+		themePath := filepath.Join(agentDir, "themes", "pentest-red.json")
+		if _, err := os.Stat(themePath); err == nil {
+			result["themePaths"] = []string{themePath}
+		}
+		return result, nil
 	})
 
 	e.OnEvent(sdk.EventBeforeAgentStart, func(ctx sdk.Context, data map[string]any) (any, error) {
-		return z.beforeAgentStart(ctx, data)
+		return beforeAgentStart(ctx, data)
 	})
 
 	e.OnEvent(sdk.EventToolCall, func(ctx sdk.Context, data map[string]any) (any, error) {
-		return z.toolCallGuard(ctx, data)
+		return toolCallGuard(ctx, data)
 	})
 
 	e.OnEvent(sdk.EventToolResult, func(ctx sdk.Context, data map[string]any) (any, error) {
-		captureToolResult(ctx, data)
+		afterToolResult(ctx, data)
 		return nil, nil
 	})
 
 	e.OnSessionShutdown(func(ctx sdk.Context, _ map[string]any) (any, error) {
 		b := session.BindScope(ctx)
-		if snap, ok := z.mode.DeactivateByOwner(b.SessionID, b.Scope.ProjectRoot); ok {
-			z.teardown(ctx, snap, false)
+		if b.Scope.Child {
+			return nil, nil
 		}
+		refreshFinalReport(b)
 		return nil, nil
 	})
 
 	return e
 }
 
-// --- activation / deactivation ----------------------------------------------
-
-func (z *zoroExt) toggle(ctx sdk.Context, args string) error {
-	b := session.BindScope(ctx)
-	if b.Scope.Child {
-		ctx.Notify("Only the owning session can toggle Pentest mode.", "error")
-		return nil
-	}
-	if _, ok := z.mode.Lookup(b.Scope); ok {
-		return z.deactivate(ctx, true)
-	}
-	return z.activate(ctx, b, strings.TrimSpace(args))
-}
-
-func (z *zoroExt) activate(ctx sdk.Context, b session.BoundScope, target string) error {
-	installAssets(b)
-	if ok, _ := ctx.SetTheme("pentest-red"); !ok {
-		ctx.Notify("Theme 'pentest-red' not loaded (continuing without it).", "warning")
-	}
-	_ = ctx.SetSessionName("pentest")
-
-	preTools, err := ctx.GetActiveTools()
-	if err != nil {
-		preTools = nil
-	}
-	snap, already := z.mode.Activate(b, prompt.BuildSystemPrompt(prompt.PromptOptions{}), preTools)
-	_ = already
-	ctx.SetActiveTools(z.mode.ActiveToolSet(snap.PreTools))
-
-	ctx.SetStatus("zoro_mode", zoroStatusText(0))
-	if target != "" {
-		ctx.Notify("Pentest mode on — starting scan on: "+target, "info")
-		if err := ctx.SendUserMessage(target, "nextTurn"); err != nil {
-			ctx.Notify("Pentest mode on. Name the target in your next message to start the scan.", "warning")
-		}
-	} else {
-		ctx.Notify("Pentest mode on. Name the target and depth (quick / standard / deep) in your next message — the scan starts there. /zoro again to exit.", "info")
-	}
-	return nil
-}
-
-func (z *zoroExt) deactivate(ctx sdk.Context, notifyUser bool) error {
-	b := session.BindScope(ctx)
-	snap, ok := z.mode.DeactivateByOwner(b.SessionID, b.Scope.ProjectRoot)
-	if !ok {
-		snap, ok = z.mode.DeactivateByScope(b.Scope)
-	}
-	if !ok {
-		return nil
-	}
-	z.teardown(ctx, snap, notifyUser)
-	return nil
-}
-
-// teardown performs host effects from the STORED activation snapshot (never
-// a re-resolved scope).
-func (z *zoroExt) teardown(ctx sdk.Context, snap mode.ActivationSnapshot, notifyUser bool) {
-	executor.Default().CloseTerminals(snap.Scope.Store.StateRoot())
-	if snap.PreTools != nil {
-		ctx.SetActiveTools(snap.PreTools)
-	}
-	ctx.ClearStatus("zoro_mode")
-	snap.Scope.Store.EndScan()
-	if notifyUser {
-		ctx.Notify("Pentest mode off.", "info")
-	}
-}
-
 // --- before_agent_start -------------------------------------------------------
 
-func (z *zoroExt) beforeAgentStart(ctx sdk.Context, data map[string]any) (any, error) {
+func beforeAgentStart(ctx sdk.Context, data map[string]any) (any, error) {
 	b := session.BindScope(ctx)
-	dec := z.mode.Prompt(b)
-	if !dec.Inject {
+	if b.Scope.Child {
 		return nil, nil
 	}
-	z.refreshStatus(ctx, b)
-	if !dec.ClaimStart {
-		return map[string]any{"systemPrompt": dec.Prompt}, nil
-	}
-	if prior := b.Scope.Store.ResumableScan(); prior != nil {
-		_ = ctx.SetSessionName("pentest: " + params.TruncateRunes(prior.Target, 60))
-		rel := prior.Dir
-		if r, err := filepath.Rel(b.Scope.ProjectRoot, prior.Dir); err == nil {
-			rel = r
+	ensureDiscoveryTools(ctx)
+	opts := prompt.PromptOptions{}
+	if scan, err := b.Scope.Store.EnsureScan(); err == nil {
+		if text, _ := data["prompt"].(string); text != "" {
+			if target := inferAuthorizedTarget(text); target != "" {
+				_ = b.Scope.Store.SetScanTargetIfEmpty(target)
+			}
+			if scanMode := inferScanMode(text); scanMode != "" {
+				_ = b.Scope.Store.SetScanMode(scanMode)
+			}
+			if updated := b.Scope.Store.ActiveScan(); updated != nil {
+				scan = updated
+			}
 		}
-		return map[string]any{
-			"systemPrompt": dec.Prompt,
-			"message": map[string]any{
-				"customType": "zoro_scan_resume",
-				"content":    fmt.Sprintf("[scan] Resuming interrupted scan %s of %q (started %s). Prior artifacts are in %s — read notes/, coverage/, reports/ and threat-models/ there before re-running work.", prior.ScanID, prior.Target, prior.StartedAt, rel),
-				"display":    true,
-			},
-		}, nil
+		opts.Target = scan.Target
+		opts.ScanMode = scan.ScanMode
+		opts.ScanDir = scan.Dir
 	}
-	target := strings.TrimSpace(fmt.Sprint(data["prompt"]))
-	if target == "" || target == "<nil>" {
-		target = "unspecified"
-	}
-	if _, err := b.Scope.Store.BeginScan(target, "conversation", true); err != nil {
-		z.mode.AbortScanStart(b.Scope)
-		ctx.Notify("Could not start scan state: "+err.Error(), "error")
-		return map[string]any{"systemPrompt": dec.Prompt}, nil
-	}
-	_ = ctx.SetSessionName("pentest: " + params.TruncateRunes(target, 60))
-	return map[string]any{"systemPrompt": dec.Prompt}, nil
+	refreshFinalReport(b)
+	injectPromptOverlay(data, prompt.BuildSystemPrompt(opts))
+	return nil, nil
 }
 
-func (z *zoroExt) refreshStatus(ctx sdk.Context, b session.BoundScope) {
-	main := store.MainSessionUsage(b.SessionFile)
-	sub := store.CollectSubagentMetrics(b.SessionFile)
-	total := main.EffectiveTokens + sub.SubagentUsage.EffectiveTokens
-	ctx.SetStatus("zoro_mode", zoroStatusText(total))
+// refreshFinalReport keeps final-report artifacts current without a finish
+// tool. It is deliberately cheap and best-effort: ordinary conversation does
+// not generate a report, while any coverage/degradation/filed-finding state
+// does. Open follow-ups and unfiled proof notes remain visible as gaps.
+func refreshFinalReport(b session.BoundScope) {
+	scan := b.Scope.Store.ActiveScan()
+	if scan == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "zoro-tool", "report", scan.Dir,
+		"--session-file", b.SessionFile,
+		"--scan-id", scan.ScanID,
+		"--target", scan.Target,
+		"--scan-mode", scan.ScanMode,
+		"--started-at", scan.StartedAt,
+		"--summary", "Authorized security test session. See findings, coverage, and open follow-ups for current status.")
+	// Reporting is best-effort and container-first: zoro-tool is baked into the
+	// image, while a missing/failing helper must never interrupt the agent turn.
+	_ = cmd.Run()
+}
+
+var targetKeywordRe = regexp.MustCompile(`\b(target|scope|authoriz\w*|scan|pentest|test|security|assess|audit|vulnerab\w*|exploit|recon)\b`)
+
+var targetFileSuffixes = []string{
+	".json", ".md", ".go", ".py", ".txt", ".yaml", ".yml", ".toml", ".xml",
+	".html", ".htm", ".js", ".ts", ".tsx", ".jsx", ".css", ".lock", ".mod",
+}
+
+func plausibleTargetHost(host string) bool {
+	host = strings.ToLower(strings.TrimSpace(host))
+	if host == "" || host == "localhost" {
+		return false
+	}
+	for _, suffix := range targetFileSuffixes {
+		if strings.HasSuffix(host, suffix) {
+			return false
+		}
+	}
+	return true
+}
+
+// inferAuthorizedTarget conservatively derives session scope from operator
+// text. It only accepts hosts on lines that explicitly talk about targeting,
+// authorization, scanning, or testing, plus bare target-only lines. Random
+// documentation links and filenames in ordinary discussion do not widen scope.
+func inferAuthorizedTarget(text string) string {
+	seen := map[string]bool{}
+	var out []string
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		lower := strings.ToLower(line)
+		explicit := targetKeywordRe.MatchString(lower) || strings.Contains(lower, "attack surface")
+		bareTargetLine := len(line) <= 120 && len(strings.Fields(line)) <= 3
+		if !explicit && !bareTargetLine {
+			continue
+		}
+		for _, host := range scope.HostsInProse(line) {
+			if !plausibleTargetHost(host) || seen[host] {
+				continue
+			}
+			seen[host] = true
+			out = append(out, host)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+// inferScanMode recognizes explicit operator depth wording. Absent wording
+// leaves the workspace default of standard.
+func inferScanMode(text string) string {
+	lower := strings.ToLower(text)
+	switch {
+	case strings.Contains(lower, "diff") || strings.Contains(lower, "white-box") || strings.Contains(lower, "whitebox"):
+		return "diff"
+	case strings.Contains(lower, "quick"):
+		return "quick"
+	case strings.Contains(lower, "deep"):
+		return "deep"
+	case strings.Contains(lower, "standard"):
+		return "standard"
+	default:
+		return ""
+	}
+}
+
+// ensureDiscoveryTools activates only ompig-slim's existing tool-discovery
+// primitives when they are configured inactive. Zoro registers no extension
+// tools; codemode remains needed for native subagent fan-in and tool_search
+// remains ompig-slim's discovery surface.
+func ensureDiscoveryTools(ctx sdk.Context) {
+	active, err := ctx.GetActiveTools()
+	if err != nil {
+		return
+	}
+	seen := make(map[string]bool, len(active))
+	for _, name := range active {
+		seen[name] = true
+	}
+	missing := make([]string, 0, 2)
+	for _, name := range []string{"codemode", "tool_search"} {
+		if !seen[name] {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
+		ctx.SetActiveTools(append(active, missing...))
+	}
+}
+
+// injectPromptOverlay edits ompig-slim's prompt inputs instead of replacing
+// the whole rendered prompt. Mutation is enough: before_agent_start handlers
+// receive the normalized options object and may return nil after editing it.
+func injectPromptOverlay(data map[string]any, layer string) {
+	options, _ := data["systemPromptOptions"].(map[string]any)
+	if options == nil {
+		return
+	}
+	if sections, ok := options["sections"].(*sdk.SystemPromptSections); ok {
+		sections.Set("zoro", layer)
+	}
+	entry := prompt.SkillPromptEntry(session.AgentDir())
+	skills, _ := options["skills"].([]any)
+	for _, item := range skills {
+		if existing, _ := item.(map[string]any); existing != nil && existing["name"] == prompt.SkillName {
+			return
+		}
+	}
+	options["skills"] = append(skills, entry)
 }
 
 // --- tool_call guard ----------------------------------------------------------
 
-func blockReason(reason string) (any, error) {
-	return map[string]any{"block": true, "reason": reason}, nil
-}
-
-func (z *zoroExt) toolCallGuard(ctx sdk.Context, data map[string]any) (any, error) {
+func toolCallGuard(ctx sdk.Context, data map[string]any) (any, error) {
 	toolName, _ := data["toolName"].(string)
 	if toolName == "" {
 		return nil, nil
 	}
 	input, _ := data["input"].(map[string]any)
-	if blocked, reason := z.mode.Guard(session.BindScope(ctx), toolName, input); blocked {
-		return blockReason(reason)
+	if blocked, reason := guardToolCall(session.BindScope(ctx), toolName, input); blocked {
+		return map[string]any{"block": true, "reason": reason}, nil
 	}
 	return nil, nil
 }
 
-// --- evidence capture (feeds grounding) ---------------------------------------
+// --- tool-result refresh -----------------------------------------------------------
 
-func captureToolResult(ctx sdk.Context, data map[string]any) {
+func afterToolResult(ctx sdk.Context, data map[string]any) {
 	toolName, _ := data["toolName"].(string)
 	if toolName == "" {
 		return
 	}
 	b := session.BindScope(ctx)
-	bound, err := b.Scope.Store.BoundScan()
-	if err != nil {
-		return
+	if refreshesFinalReport(toolName) {
+		refreshFinalReport(b)
 	}
-	bound.Evidence().CaptureToolResult(data)
 }
 
-// --- baked asset installation ---------------------------------------------------
-
-func installAssets(b session.BoundScope) {
-	if b.Scope.Child {
-		return
+func refreshesFinalReport(toolName string) bool {
+	switch toolName {
+	case "write", "edit", "multi_edit", "bash", "codemode":
+		return true
 	}
-	agentDir := session.AgentDir()
-	// Specialist agents (only when absent — never clobber operator edits).
-	if entries, err := prompt.AgentsFS.ReadDir("assets/agents"); err == nil {
-		destDir := filepath.Join(agentDir, "agents")
-		_ = os.MkdirAll(destDir, 0o755)
-		for _, e := range entries {
-			if e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {
-				continue
-			}
-			dest := filepath.Join(destDir, e.Name())
-			if _, err := os.Stat(dest); err == nil {
-				continue
-			}
-			data, err := prompt.AgentsFS.ReadFile("assets/agents/" + e.Name())
-			if err == nil {
-				_ = os.WriteFile(dest, data, 0o644)
-			}
-		}
-	}
-	// Theme.
-	if len(prompt.ThemeBytes) > 0 {
-		destDir := filepath.Join(agentDir, "themes")
-		_ = os.MkdirAll(destDir, 0o755)
-		dest := filepath.Join(destDir, "pentest-red.json")
-		if _, err := os.Stat(dest); err != nil {
-			_ = os.WriteFile(dest, prompt.ThemeBytes, 0o644)
-		}
-	}
-	// Subagents on (only when the settings file does not exist yet).
-	settingsPath := filepath.Join(agentDir, "subagents.json")
-	if _, err := os.Stat(settingsPath); err != nil {
-		_ = os.MkdirAll(agentDir, 0o755)
-		_ = os.WriteFile(settingsPath, []byte("{\"enabled\": true}\n"), 0o644)
-	}
+	return false
 }

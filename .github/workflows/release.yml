@@ -25,9 +25,9 @@ jobs:
         run: |
           set -euo pipefail
           tag="${GITHUB_REF_NAME#v}"
-          declared="$(grep -o 'const Version = "[^"]*"' internal/report/report.go | cut -d'"' -f2)"
+          declared="$(grep -o '^VERSION = "[^"]*"' scripts/zoro_runtime.py | cut -d'"' -f2)"
           if [ "$tag" != "$declared" ]; then
-            echo "::error::tag v$tag != report Version $declared — bump const Version in internal/report/report.go"
+            echo "::error::tag v$tag != zoro-runtime VERSION $declared — bump VERSION in scripts/zoro_runtime.py"
             exit 1
           fi
 

@@ -1,32 +1,40 @@
 # zoro
 
-Adversarial security-testing mode for [ompig-slim](https://github.com/tmih06/ompig-slim) — a Go-native PiG extension plugin, container-first.
+Adversarial security-testing overlay for [ompig-slim](https://github.com/tmih06/ompig-slim), packaged as a Go-native PiG extension and a container-first pentest harness.
 
-`/zoro` toggles a full autonomous pentest session inside the harness: a dedicated root-agent system prompt, 47 scan tools, 80 methodology skills, and specialist subagents for recon, hunting, validation, privesc, pivoting, and reporting — sharing one file-backed scan-state store.
+Loading zoro keeps ompig-slim's normal back-and-forth chat harness and adds a compact authorized-testing prompt layer, one on-demand methodology skill, native specialist roles with custom system prompts, an implicit per-session scan workspace, automatic reporting, CLI verification helpers, and safety guardrails.
 
-> **Authorized use only.** This plugin runs real offensive tooling (nmap, sqlmap, nuclei, hydra, …) against the target you name. Point it at systems you own or have written permission to test.
+> **Authorized use only.** Zoro runs real offensive tooling (nmap, sqlmap, nuclei, hydra, …) against the target you name. Point it at systems you own or have written permission to test.
 
-## Architecture: one container, everything inside
+## Architecture
 
-Zoro is container-first by design: **the harness itself lives in the container**, so no host-side routing layer ever touches a pentest command.
+The harness lives inside the container; the host only starts it.
 
 ```
 host                                  zoro:latest container
 ────                                  ─────────────────────
-./run.sh  ──docker run -it──►  ompig-slim (pinned v0.3.2, baked)
+./run.sh  ──docker run -it──►  ompig-slim (pinned v0.3.3-beta.776, baked)
   mounts $PWD at /workspace      zoro plugin (Go, pre-installed)
   ~/.pi in zoro-home volume      pentest toolchain (nmap, nuclei, …)
-                                 /zoro <target>  →  scan starts here
+                                 implicit per-session scan workspace
 ```
 
-The image is baked at build time with, in one place:
+The image contains:
 
-- the **official checksum-verified ompig-slim release binary** for the pinned ref (`OMPIG_SLIM_REF`, default **`v0.3.2`** — the latest ompig-slim release; bump the build-arg to move),
-- the **zoro plugin binary** built against the SDK staged by that exact release binary and pre-installed (`ompig-slim install /opt/zoro/zoro` at image build),
-- the **full pentest toolchain** (ProjectDiscovery suite, sqlmap, ffuf, hydra, impacket, NetExec, semgrep, trivy, …; data-driven via `sandbox/tools-apt.txt` + `sandbox/tools-pip.txt`),
-- baked agent config: `pentest-*` specialist definitions, subagents enabled, the `pentest-red` theme.
+- the checksum-verified ompig-slim release binary for `OMPIG_SLIM_REF` (default `v0.3.3-beta.776`),
+- the zoro extension binary built against the SDK staged by that release,
+- the pentest toolchain (ProjectDiscovery suite, sqlmap, ffuf, hydra, impacket, NetExec, semgrep, trivy, …),
+- `pentest-*` role prompts, `modelTags`/`modelRoles` settings, the `zoro-pentest` skill bundle, subagent enablement, and the `pentest-red` theme,
+- `zoro-tool` and `zoro-install-assets` as normal container commands.
 
-Inside the container there is no docker hop: `bash`/`terminal`/`python` execute directly, exactly like a local harness. The mode guardrails port over as a `tool_call` hook (allowlisted tools only while pentest mode is on, `pentest-*` agents only, destructive-command blocks, egress-scope checks).
+### Token-saving contract
+
+- Zoro registers no provider-visible extension tool schemas.
+- Native `read`, `bash`, `grep`, `find`, `edit`, `write`, `web_search`, `todo`, `new_subagent`, and `codemode` remain available.
+- Scan state and reports are plain JSON/Markdown edited with native file tools.
+- Runtime helpers are normal CLI commands executed through native `bash`.
+- Methodology is one indexed skill; agents load only the reference needed for the current task.
+- Measured first-turn shape is **14,108 system-prompt chars** and **15 native/orchestration tools**.
 
 ## Run it
 
@@ -37,158 +45,178 @@ Inside the container there is no docker hop: `bash`/`terminal`/`python` execute 
 cd /path/to/target && /path/to/zoro/run.sh
 ```
 
-Your current directory is bind-mounted at `/workspace` — treat it as the read-only target checkout (agents copy to `/tmp/zoro-scratch` to patch/verify). Logins, sessions, and settings persist in the `zoro-home` Docker volume (`~/.pi`); override with `ZORO_HOME_VOL`. Provider API keys present on the host are forwarded into the container.
+Your current directory is bind-mounted at `/workspace`; treat it as the target checkout and copy mutable exploit/fix work to `/tmp/zoro-scratch`. Login state, sessions, and settings persist in the `zoro-home` Docker volume (`~/.pi`); override with `ZORO_HOME_VOL`. Provider API keys present on the host are forwarded into the container.
 
-If a newer image has been published to GHCR since you last pulled, `run.sh` compares digests at startup and **asks** (`Pull update now? [y/N]`, default no) before pulling it; answering no uses your existing local image. Set `ZORO_NO_UPDATE_CHECK=1` to skip the check entirely, or `./run.sh --build` to force a local build from this checkout instead.
+If a newer GHCR image exists, `run.sh` compares digests and asks before pulling. Set `ZORO_NO_UPDATE_CHECK=1` to skip the check.
 
-Then, inside ompig-slim:
+When ompig-slim opens, chat normally and name the target plus depth:
 
-```
-/zoro <target> [depth]   # start scanning immediately
-/zoro                    # toggle on — target named in next message
-/zoro                    # toggle off
+```text
+target.example, standard depth
 ```
 
-Scan depth selects a `scan_modes` skill: `quick`, `standard` (default), `deep`, `diff` (white-box, scoped to a change).
+Depth selects the matching `scan_modes` reference: `quick`, `standard` (default), `deep`, or `diff` (white-box, scoped to a change). The conversation owns the scan workspace; resuming it reuses the same scan state. Zoro refreshes `final-report.json/.md/.sarif` automatically when scan state exists and uses `executive-summary.md` when the agent writes one.
 
-On activation zoro: installs the pentest system prompt (root-agent orchestration; the root delegates all target-touching work), activates the 47 scan tools, switches to the `pentest-red` theme, shows a `◆ ZORO v<version>` status segment (with cumulative token total), and names the session `pentest: <target>`. The first prompt after activation becomes the scan target; an interrupted scan (active record without `ended.json`) resumes in place.
+## CLI helpers
 
-## Tools (47, inactive until pentest mode is on)
+Native `bash` covers ordinary commands, and `run_in_background: true` covers managed non-blocking jobs. `zoro-tool terminal` uses tmux for persistent interactive processes that need input after spawn, such as SSH, exploit shells, debuggers, msfconsole, or password prompts.
 
-| Tool | Purpose |
+| Surface | Purpose |
 | --- | --- |
-| `think` / `thought` | Structured reasoning scratchpad |
-| `load_skill` | Pull a skill's body inline |
-| `create_note` / `list_notes` / `get_note` / `update_note` / `delete_note` | Shared scan scratchpad |
-| `record_coverage` / `update_coverage` / `list_coverage` | Coverage ledger — what was assessed and how it closed |
-| `record_degradation` / `list_degradation` | Track partial/failed coverage with reason codes |
-| `get_threat_model` / `save_threat_model` / `amend_threat_model` | Shared threat model per target |
-| `create_vulnerability_report` / `create_dependency_report` | File findings (dynamic PoC / pinned-CVE) with claim-consistency gates |
-| `update_vulnerability_report` / `list_reports` / `get_report` / `disprove_report` | Revise, review, retire filed findings |
-| `record_candidate` / `submit_verdict` | Hunter→validator handoff — candidates and PoC verdicts |
-| `record_signal` / `list_signals` / `ack_signal` | Cross-agent signal bus |
-| `record_artifact` / `list_artifacts` | Evidence ledger — credentials, tokens, object refs |
-| `record_attack_hop` / `get_attack_path` | Attack-path graph for chained exploits |
-| `update_plan` / `get_plan` | Shared scan task decomposition (scope-validated) |
-| `scan` | Structured nmap/nuclei/recon-sweep wrapper with parsed output |
-| `terminal` / `python` | Persistent interactive shell + scripting (in-container) |
-| `fetch_url` | SSRF-guarded, injection-sanitized web fetch (no redirects) |
-| `register_egress` / `list_egress` | Declare third-party infra endpoints (proxies, list sources, OOB validators) the bash scope guard allows |
-| `login_and_save_session` / `totp` | Login capture is a fail-closed stub (no browser in image — use bash + curl); `totp` generates MFA tokens |
-| `verify_sqli` / `verify_ssti` / `verify_path_traversal` / `verify_timing` / `diff_probe` | Class-specific exploit verifiers (baseline-vs-probe differentials) |
-| `finish_scan` | Close the scan, write `final-report.json/.md/.sarif` (gated on open follow-ups / unfiled proof unless `force`) |
+| `zoro-tool terminal` | Persistent interactive sessions: spawn/send/read/kill/list |
+| `zoro-tool scan` | Structured nmap/nuclei/recon-sweep wrapper with parsed output |
+| `zoro-tool fetch` | SSRF-guarded external-intel fetch; no redirects, injection-sanitized |
+| `zoro-tool verify-sqli` / `verify-ssti` / `verify-path-traversal` / `verify-timing` / `diff-probe` | Controlled exploit verification using baseline-vs-probe differentials |
+| `zoro-tool totp` | Generate MFA tokens |
+| `zoro-tool report` | Rolling final-report assembler invoked by the extension lifecycle |
+| `zoro-install-assets` | Install role prompts, skill references, theme, subagent config, and role settings |
+| `$SCAN_DIR/egress/*.json` | Native state declarations for approved public third-party egress endpoints |
 
-## Agents
+`notes/`, `coverage/`, `artifacts/`, `attack-path/`, `signals/`, `candidates/`, `verdicts/`, `degradation/`, `threat-models/`, `egress/`, reports, report revisions/disprovals, and `plan.json` are ordinary JSON/Markdown under the scan directory. `references/coordination/state_files.md` documents their schemas just-in-time, including exact vulnerability and dependency report formats.
 
-Native ompig-slim subagent types (Markdown in `~/.pi/agent/agents/`, baked into the image; the plugin also installs them on activation if missing), spawned via the `Agent` tool with `subagent_type`, all sharing the scan state store:
+## Native roles and custom system prompts
 
-| Agent | Role |
+Zoro uses ompig-slim's native dynamic-role system. `zoro-install-assets` copies each role prompt to `~/.pi/agent/prompts/` and merges entries like this into `settings.json`:
+
+```json
+{
+  "modelRoles": {
+    "pentest-recon": "@default"
+  },
+  "modelTags": {
+    "pentest-recon": {
+      "name": "Pentest Recon",
+      "color": "error",
+      "subagent": true,
+      "systemPrompt": "/home/agent/.pi/agent/prompts/pentest-recon.md"
+    }
+  }
+}
+```
+
+Existing unrelated settings, custom roles, and user-chosen pentest role model assignments are preserved.
+
+| Role | Purpose |
 | --- | --- |
 | `pentest-recon` | Enumeration and attack-surface mapping |
-| `pentest-hunter` | Active vulnerability discovery — proves exploitability, doesn't file |
-| `pentest-validator` | Independent PoC proof / rejection of hunter candidates (baseline controls mandatory) |
+| `pentest-hunter` | Active vulnerability discovery and exploit proof |
+| `pentest-validator` | Independent proof or rejection of hunter candidates |
 | `pentest-privesc` | Privilege escalation after initial foothold |
-| `pentest-pivot` | Lateral movement / internal-network pivoting |
-| `pentest-reporter` | Files the report (with inline fix for white-box) |
+| `pentest-pivot` | Lateral movement and internal-network pivoting |
+| `pentest-reporter` | Report authoring, including inline fixes for white-box findings |
 
-The root agent orchestrates only — it delegates all target-touching work to subagents and tracks coverage. Subagents are enabled by the baked `subagents.json`; specialist sessions resolve to the owner's scan store via transcript ancestry, so parallel ompig-slim sessions never cross-contaminate.
+Minimal specialist invocation uses `new_subagent` directly:
 
-## Skills
-
-80 methodology skills under `assets/skills/`, embedded in the plugin binary and loaded on demand via `load_skill`: `scan_modes` (quick/standard/deep/diff), `reconnaissance`, 32 `vulnerabilities` classes, `analysis`, `coordination`, `custom`, `frameworks` (django/fastapi/nestjs/nextjs), `protocols` (graphql/oauth), `technologies`, `cloud` (kubernetes), and `tooling` (nmap, nuclei, sqlmap, ffuf, httpx, katana, semgrep, subfinder, naabu, hurl, hypothesis, agent browser, proxies, tempmail, tool recovery).
-
-## Scan state & reports
-
-Per-scan state lives under `<workspace>/.zoro/sessions/<session-key>/` (key derived from the ompig-slim transcript identity; resuming the same session reuses its interrupted scan). State directories are `0700` with atomic writes and symlink refusals:
-
+```js
+return await tools.new_subagent({
+  prompt: "Recon target.example",
+  description: "Map attack surface",
+  role: "@pentest-recon",
+  tool: ["bash", "read", "write", "edit", "grep", "find", "web_search", "todo", "codemode"],
+  run_in_background: false,
+});
 ```
-active.json                  -> { scanId, dir, target, scanMode, sandboxed, startedAt }
+
+For independent branches, use codemode fan-out/fan-in: `await Promise.all([tools.new_subagent(...), tools.new_subagent(...)])`. Each branch returns the specialist's exact result. Role prompts use native tools plus `zoro-tool` CLI commands; per-role boundaries are prompt-guided rather than a hard runtime sandbox.
+
+## Skill bundle
+
+81 methodology references live under `internal/prompt/assets/skills/`: scan modes, reconnaissance, vulnerability classes, analysis, coordination, custom workflows, frameworks, protocols, technologies, cloud, and tooling.
+
+At runtime `zoro-install-assets` materializes them as one ompig-slim-native skill, which the extension contributes through `resources_discover` so child agents inherit the same entry:
+
+```text
+~/.pi/agent/skills/zoro-pentest/SKILL.md
+~/.pi/agent/skills/zoro-pentest/references/<category>/<name>.md
+```
+
+`SKILL.md` is an index and operating discipline. Agents read only the reference matching the immediate scan mode, vulnerability class, protocol, framework, tool, or state file.
+
+## Scan state and reports
+
+Per-scan state lives under `<workspace>/.zoro/sessions/<session-key>/`; the key derives from the ompig-slim transcript identity, so resuming the same session reuses its scan. State directories are `0700` with atomic writes and symlink refusals.
+
+```text
+active.json                  -> { scanId, dir, target, scanMode, startedAt }
 scans/<scanId>/
   notes/ coverage/ egress/ artifacts/ signals/ candidates/ verdicts/
   attack-path/ degradation/ plan.json
   threat-models/<slug>.json
-  reports/vuln-NNNN.json     -> filed report (+ vuln-NNNN.md sibling; CVSS v3.1 computed)
-  final-report.json          -> finish_scan payload (+ .md, .sarif; includes metrics)
+  reports/vuln-NNNN.json     -> filed report (+ vuln-NNNN.md sibling)
+  executive-summary.md       -> optional agent-written summary source
+  final-report.json          -> rolling report payload (+ .md, .sarif, metrics)
 ```
 
-`finish_scan` embeds duration, main-session tokens/cost, and accumulated subagent usage parsed from session transcripts. Evidence grounding for reports is fed by a `tool_result` hook that captures recent bash/scan/python/terminal output into `raw-output/` — filed evidence must quote it verbatim.
+The final report embeds duration, main-session tokens/cost, and accumulated subagent usage parsed from session transcripts. Agents quote reproducible evidence accurately in the guided report files.
+
+## Guardrails
+
+Zoro blocks destructive shell commands and the unsafe native `read` URL branch. Once the operator-named target is bound, it also blocks out-of-scope egress while preserving normal native file, search, edit, shell, and web workflows.
 
 ## Layout
 
-```
-run.sh                  host entrypoint: pull image, docker run, attach
-Dockerfile              multi-stage bake: ompig-slim@v0.3.2 + zoro + pentest tools
-docker/                 zoro-entrypoint.sh
-sandbox/                tools-apt.txt / tools-pip.txt / tempmail.py (pentest toolchain)
-cmd/zoro/               standalone extension binary (main)
-zoro/                   plugin assembly: Extension factory, /zoro toggle, host adapter
+```text
+run.sh                    host entrypoint: pull image, docker run, attach
+Dockerfile                multi-stage bake: ompig-slim + zoro + pentest tools
+docker/                   zoro-entrypoint.sh
+sandbox/                  tools-apt.txt / tools-pip.txt / tempmail.py
+cmd/zoro/                 standalone extension binary
+zoro/                     plugin assembly and host adapter
 internal/
-  mode/                 activation lifecycle module (one registry: activate/prompt/guard)
-  tools/                47 tool handlers over the dispatch seam (Call/registrar) + totp
-  store/                .zoro store lifecycle + bound Scan handle (invariants inside)
-  report/               typed report module (shape, validation, transitions, renderers, CVSS/CWE)
-  scope/                host-scope policy module (extraction + classification + verdicts)
-  evidence/             evidence module: capture/retention/grounding + proof vocabulary
-  executor/             execution module: Executor interface, real adapter, terminal pool
-  session/              per-session scoping (transcript ancestry) + BindScope
-  prompt/               system-prompt builder + embedded skills/agents/theme assets
-  params/               leaf helpers (param accessors, timestamps, truncation)
-assets live in internal/prompt/assets/ (skills/, agents/, themes/, prompt_template.txt)
-scripts/smoke.py        fake-model E2E (activation → guard → gate → report → finish)
+  store/                  .zoro scan-workspace store and bound scan handle
+  scope/                  host-scope policy module
+  session/                per-session scoping and agent-dir resolution
+  prompt/                 compact overlay builder and filesystem asset catalog
+scripts/smoke.py          fake-model E2E for overlay, roles, workspace, reporting
+scripts/zoro_runtime.py   dependency-free zoro-tool CLI and report assembler
+scripts/agent_assets.py   baked role/skill/theme/settings installer
 scripts/fetch-ompig-release.sh
-                         checksum-verified release-artifact downloader + SDK stager
 ```
 
 ## Development
 
-Requires Go and a staged PiG SDK (any ompig-slim run stages one under `~/.pi/state/pigsdk/`; `make` targets wire it in via a temporary `replace` and remove it afterwards, like ompig-slim's own `extensions/herdr`):
+Requires Go and a staged PiG SDK. `make` targets wire in the SDK through a temporary `replace` and remove it afterwards.
 
 ```sh
-make test       # go vet + unit tests (CVSS vectors, guards, store, prompt)
-make build      # -> bin/zoro (standalone extension binary)
-make validate   # ompig-slim install --validate-only (source + binary)
-make smoke      # fake-model E2E against OMPIG_SLIM_BIN (default ./bin/ompig-slim or PATH)
+make test       # go vet + Go/Python unit tests
+make build      # -> bin/zoro
+make validate   # ompig-slim install --validate-only
+make smoke      # fake-model E2E against ./bin/ompig-slim or OMPIG_SLIM_BIN
 make image      # docker build -t zoro:latest .
 make run        # ./run.sh
 ```
 
-`OMPIG_SLIM_BIN=/path/to/ompig-slim make smoke` — point it at the pinned v0.3.2 release binary. `scripts/fetch-ompig-release.sh "$(scripts/bump-ompig.sh --current)" amd64 ./bin/ompig-slim` downloads and checksum-verifies the same artifact the image uses; pass `arm64` on ARM Linux. Add a fourth argument such as `$HOME/.pi` when you also need the script to stage the PiG SDK.
+`OMPIG_SLIM_BIN=/path/to/ompig-slim make smoke` points at a specific release binary. `scripts/fetch-ompig-release.sh "$(scripts/bump-ompig.sh --current)" amd64 ./bin/ompig-slim "$HOME/.pi"` downloads and checksum-verifies the same artifact the image uses and stages the SDK.
 
-## Releases & ompig-slim sync automation
+## Releases and ompig-slim sync
 
-Zoro tracks ompig-slim releases automatically via [`.github/workflows/sync-ompig.yml`](.github/workflows/sync-ompig.yml). It polls the latest **stable** ompig-slim release every 6 hours (prereleases like `v0.3.1-beta.*` are ignored); manual runs and an optional `repository_dispatch` trigger from ompig-slim's own automation are also supported.
+Zoro tracks ompig-slim releases through [`.github/workflows/sync-ompig.yml`](.github/workflows/sync-ompig.yml). It polls stable releases every 6 hours and supports manual runs or `repository_dispatch`.
 
-Every new stable ompig-slim version — major, minor, **or patch** — cuts a matching zoro release, using a mirror+suffix scheme:
+Every stable ompig-slim version uses a mirror+suffix zoro release:
 
 | ompig-slim | zoro release |
 | --- | --- |
 | `v0.3.1` | `v0.3.1-zoro.1` |
 | `v0.4.0` | `v0.4.0-zoro.1` |
-| `v0.4.0` (zoro-only rebuild) | `v0.4.0-zoro.2` |
+| `v0.4.0` zoro-only rebuild | `v0.4.0-zoro.2` |
 
-On a new version the workflow rewrites every pin (Dockerfile `OMPIG_SLIM_REF`, CI env, docs) and the plugin `Version` via `scripts/bump-ompig.sh`, downloads the checksum-verified release artifact and uses it to stage the SDK, verifies the result (unit tests, validate, smoke E2E, amd64 image build + in-image checks — nothing is published if any of these fail), then commits, tags, re-verifies the tagged commit with the full CI workflow, publishes the multi-arch image to GHCR (`:latest` + `:<version>`), and creates the GitHub release. Each poll considers only the newest stable release, and if a run ever dies after tagging, the next scheduled run detects the missing image/release and re-dispatches just those pieces.
+The workflow rewrites pins and the plugin version, stages the SDK from the checksum-verified release artifact, verifies unit tests, validation, smoke E2E, amd64 image build, and in-image checks, then commits, tags, re-verifies, publishes the multi-arch image to GHCR, and creates the GitHub release.
 
 ```sh
-# manual sync check / forced sync
-gh workflow run sync-ompig.yml --ref master -f dry_run=true          # detect + verify only
-gh workflow run sync-ompig.yml --ref master -f ompig_ref=v0.4.0      # sync to a specific ref
-scripts/bump-ompig.sh --current                                      # prints the pinned ref
-scripts/bump-ompig.sh v0.4.0 0.4.0-zoro.1                            # local pin+version bump
+gh workflow run sync-ompig.yml --ref master -f dry_run=true
+gh workflow run sync-ompig.yml --ref master -f ompig_ref=v0.4.0
+scripts/bump-ompig.sh --current
+scripts/bump-ompig.sh v0.4.0 0.4.0-zoro.1
 ```
 
 ## Design notes
 
-Complete port: all 47 tools, 6 agents, 80 skills, prompt template, state store, CVSS/CWE/TOTP, report+SARIF renderers, and the guardrails, with these deliberate deltas:
-
-- **No Docker routing layer.** Execution is direct (`exec.go`); the container created by `run.sh` on the host is the boundary.
-- **State root `.scan/` → `.zoro/`**, scratch `/scratch` → `/tmp/zoro-scratch`, target mount `/workspace` is the operator's checkout bind-mounted from wherever you ran `run.sh`.
-- **Theme restore on deactivate is dropped** (the SDK exposes no current-theme getter); status line is a plain `setStatus` segment (`◆ ZORO …`) instead of omp's segment surgery.
-- **Metrics** come from parsing ompig-slim JSONL transcripts (same usage shapes as omp) instead of omp's `getUsageStatistics`.
-- **`NormalizePath`** applies UUID/OID segment rules before the numeric rule (the TS numeric-first order mangled UUIDs starting with digits).
-- **`BoundOutput`** keeps the TS timeout/binary rules; the minified-JS dense-preview branch is not ported.
-- **Image `PATH` order** puts `/usr/local/bin` before `/opt/venv/bin`, so ProjectDiscovery's `httpx` wins over the pip `httpx` console script of the same name (the reverse order shadows it with the pip build; venv-only tools like `semgrep` still resolve).
-- **Host disk:** building/loading this ~3 GB image needs roughly 10 GB free on the partition holding Docker's containerd content store (`/var/lib/containerd` by default) — export unpacks layers there. On the original dev host that 46 GB `/` was full, so verification used `docker buildx build --output type=tar,dest=~/zoro-image.tar` (streams to the large `/home` partition) plus a user-namespace chroot of the extracted rootfs. If `docker build` fails with `no space left on device` during export, free space on `/` or move containerd's root (`--root` in its config) onto a larger partition, then re-run `./run.sh`.
-- The extension also **self-installs its baked assets** (agents, theme, `subagents.json` — only when absent) so it works when installed on a bare ompig-slim without the container.
+- Execution is direct inside the container created by `run.sh`.
+- ompig-slim owns the base prompt, native tools, skill system, role system, shell, file, and web workflows.
+- State root is `.zoro/`; scratch is `/tmp/zoro-scratch`; the target mount is `/workspace`.
+- Metrics come from parsing ompig-slim JSONL transcripts.
+- Image `PATH` order puts `/usr/local/bin` before `/opt/venv/bin`, so ProjectDiscovery's `httpx` wins over the pip `httpx` console script.
+- `zoro-install-assets` refreshes role prompts/settings and the skill before startup, including persistent `zoro-home` volumes.
 
 ## License
 

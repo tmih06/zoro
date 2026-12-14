@@ -20,7 +20,7 @@ state, and "I moved on" is not one of them.
 
 **1. `confirmed`** — you have a working PoC or, in white-box, a complete
 source → control → sink → impact trace plus evidence the path is
-reachable. File it with `create_vulnerability_report`.
+reachable. File it as a `vuln-*.json` report.
 
 **2. `ruled_out`** — you can name the **specific control** that makes the
 code safe, at a specific location, and you have checked that the control
@@ -33,8 +33,8 @@ that sentence, you are not in `ruled_out`.
 **3. `open_proof_gap`** — the candidate is plausible, you could not
 confirm it, and you also could not name a control that rules it out. This
 is a legitimate, expected outcome. Record it with
-`record_coverage(outcome="needs_follow_up")`, carry it up in
-`agent_finish(open_items=[...])`, and reflect it in `counterevidence` /
+a coverage JSON entry with `outcome="needs_follow_up"`, carry it up in
+the final scan follow-ups, and reflect it in `counterevidence` /
 `confidence_rationale` if you file a related report. Do **not** convert
 it to `ruled_out` to tidy up your worklist.
 
@@ -100,7 +100,7 @@ do not delete it.
 ## Recording Closure
 
 Closure is only useful if it is written down. Every surface you assess
-gets a `record_coverage` entry:
+gets a coverage JSON entry:
 
 - `confirmed` → outcome `reported`, once the report is filed.
 - `ruled_out` → outcome `ruled_out`, with the named control in
@@ -118,7 +118,7 @@ from an unvisited one.
 Closure is not permanent. The ledger is shared across every agent, and
 a surface someone left at `needs_follow_up` is an invitation: if you
 had the credentials, the running service, or the reachability proof
-they lacked, move their entry with `update_coverage` rather than
+they lacked, edit their coverage JSON entry rather than
 recording a parallel one. This runs both ways — a `ruled_out` whose
 named control does not cover the path you just found goes back to
 `reported` or `needs_follow_up`, with what changed in `evidence`. The
@@ -144,8 +144,8 @@ endpoint is broken/unreachable for unrelated reasons".
 
 ## Before You File a Report
 
-Run this pass on every finding before calling
-`create_vulnerability_report`:
+Run this pass on every finding before writing a
+`vuln-*.json` report:
 
 1. **Argue the other side.** Spend real effort building the strongest
    case that this is *not* exploitable, or not as severe as you think.
@@ -183,3 +183,39 @@ are non-findings.
 If you are unsure whether a candidate clears this bar: it clears it if
 you can name the input, the path, the missing or broken control, and the
 effect. It does not if any one of those is a guess.
+
+## Negative Constraints Checklist
+
+Before confirming any finding, verify it does not violate these rules. If it
+does, reject it:
+
+1. **Ignore hypothetical misuse** — functions that behave safely when called
+   correctly are not vulnerable merely because a caller could misuse them.
+2. **Ignore missing hygiene or defense-in-depth** — missing headers, local-only
+   test interfaces, or hardcoded mock data are not findings by themselves.
+3. **Require strict reproducibility** — fragile or unrepeatable timing quirks
+   are rejected, except automatable race conditions.
+4. **Avoid pedantic linting** — standard safe libraries and parameterized
+   access patterns are safe unless attacker-controlled input reaches a real
+   sink.
+5. **Do not stretch around mitigations** — if a mitigation blocks the primary
+   flaw, do not invent adjacent hypothetical bypasses without evidence.
+6. **Evaluate questionable paths pragmatically** — do not dismiss `/test` or
+   `/mock` surfaces if they are reachable in the production build.
+7. **Ignore theoretical resource-exhaustion DoS** — missing recursion limits
+   or cycle bounds are not findings unless the component is explicitly a DoS
+   defense.
+8. **Intrinsic flaws remain valid** — broken algorithms and static secrets are
+   findings even when no current caller was identified, if deployment exposure
+   is real.
+9. **Verify mitigations as implemented** — trailing slashes, parser flags, or
+   safe defaults count when they actually cover the attacker path.
+10. **Keep code paths strict** — cite only the exact sink/flaw file and line;
+    strip helper and caller noise.
+11. **Ignore SIMD/vector padding violations** — pre-allocated safety buffers
+    are by design.
+12. **Ensure source coherence** — every cited path, function, and line must
+    exist in the target source.
+13. **Trace attacker control across the trust boundary** — cite the exact
+    ingress point; input originating solely from trusted server state is a
+    false positive.

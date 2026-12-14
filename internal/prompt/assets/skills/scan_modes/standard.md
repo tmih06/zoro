@@ -77,7 +77,7 @@ Test each attack surface methodically. Spawn focused subagents for different are
 - Demonstrate actual impact, not theoretical risk
 - Chain vulnerabilities to show maximum severity
 - Document full attack path from entry to impact
-- Use Python scripts through `bash` (or the `python` tool) for complex exploit development
+- Use Python scripts through `bash` for complex exploit development
 
 ## Phase 5: Reporting
 

@@ -27,17 +27,17 @@ Before spawning agents, analyze the target from the scan config/scope and any pr
 
 ## Establish the Threat Model
 
-Every scan needs one shared answer to "who is the attacker here, and what are they attacking" — black-box or white-box. Without it, five agents derive five different answers and their findings cannot be reconciled. Call `get_threat_model` on the target (a host, a URL, or a repository path) before you spawn hunters; if no model exists yet, derive one and share it with `save_threat_model`. It lives for this scan only — nothing carries over from an earlier run, so every scan derives its own — but within the run every agent reads the same document, and a model written from source is read back by an agent testing the deployment.
+Every scan needs one shared answer to "who is the attacker here, and what are they attacking" — black-box or white-box. Without it, five agents derive five different answers and their findings cannot be reconciled. Read the target's threat-model JSON under `$SCAN_DIR/threat-models` before you spawn hunters; if no model exists yet, derive one and write that file with native `write`. It lives for this scan only — nothing carries over from an earlier run, so every scan derives its own — but within the run every agent reads the same document, and a model written from source is read back by an agent testing the deployment.
 
 **When the target includes a repository**, derive it up front: the code tells you the boundaries, entrypoints, and controls before you send a single request.
 
 **Black-box, the ordering inverts.** You cannot model a target you have not seen, so recon comes first: spawn reconnaissance, and write the model from what it found — the hosts and ports that answered, the technology fingerprints, the authentication and session model, the roles and tenants you can distinguish, the endpoints and parameters enumerated. Then spawn the hunters against that model. Do not stall the scan waiting for a perfect picture and do not skip the step because the picture is partial: mark what is inferred rather than observed and let it be corrected. A black-box model that says "admin panel at `/admin` appears to be IP-restricted — unverified" is worth far more than no model, because it tells the next agent exactly what to go check.
 
-Either way you write it with the least information anyone on this scan will ever have, so expect it to be wrong somewhere. Subagents correct it with `amend_threat_model`, which appends an attributed addendum instead of overwriting — expect many of these on a black-box run, as authenticating, pivoting between roles, and reaching internal surfaces is exactly what turns inference into fact. Read the amendments back before you write the final report: an agent telling you a boundary you called trusted is attacker-reachable is a finding about your model, not a note. Only call `save_threat_model` again to fold accumulated amendments into the body; it replaces the document and clears them.
+Either way you write it with the least information anyone on this scan will ever have, so expect it to be wrong somewhere. Subagents correct it by editing the threat-model JSON and appending an attributed amendment instead of overwriting — expect many of these on a black-box run, as authenticating, pivoting between roles, and reaching internal surfaces is exactly what turns inference into fact. Read the amendments back before you write the final report: an agent telling you a boundary you called trusted is attacker-reachable is a finding about your model, not a note. Only rewrite the model body to fold accumulated amendments into it; preserve or intentionally clear the amendments array as appropriate.
 
 ## Reconcile Coverage Before Finishing
 
-Coverage entries are shared and mutable. Before `finish_scan`, list the `needs_follow_up` rows: each one is either work you still owe or a row somebody already resolved without updating. Assign the former to a subagent and have it call `update_coverage` on the existing entry rather than recording a second one — a stale open item sitting next to its own resolution is worse than either alone.
+Coverage entries are shared and mutable. Before treating work as complete, read the coverage JSON files with `outcome="needs_follow_up"`: each one is either work you still owe or a row somebody already resolved without updating. Assign the former to a subagent and have it edit the existing entry rather than recording a second one — a stale open item sitting next to its own resolution is worse than either alone.
 
 ## Agent Architecture
 
@@ -99,7 +99,7 @@ Complex findings warrant specialized subagents:
 
 When all agents report completion:
 
-1. Collect and deduplicate findings across agents
-2. Assess overall security posture
-3. Compile executive summary with prioritized recommendations
-4. Invoke finish tool with final report
+1. Collect and deduplicate findings across agents.
+2. Assess overall security posture.
+3. Reconcile coverage, threat-model amendments, and unfinished proof notes.
+4. Write or update `$SCAN_DIR/executive-summary.md` with prioritized recommendations using the native `write`/`edit` tools. Zoro automatically uses that file in the rolling `final-report.*`.

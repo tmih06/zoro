@@ -17,8 +17,8 @@
 #   scripts/bump-ompig.sh <ompig-ref> <zoro-version>
 #       e.g. scripts/bump-ompig.sh v0.4.0 0.4.0-zoro.1
 #       Rewrite the pin in Dockerfile (ARG default), .github/workflows/ci.yml
-#       (OMPIG_REF), README.md, Makefile, run.sh, and the plugin Version
-#       const in internal/report/report.go. Prints "old -> new" lines and
+#       (OMPIG_REF), README.md, Makefile, run.sh, and VERSION in
+#       scripts/zoro_runtime.py. Prints "old -> new" lines and
 #       rewrites only those files; committing/pushing/tagging is the
 #       caller's job (see .github/workflows/sync-ompig.yml).
 set -euo pipefail
@@ -105,10 +105,10 @@ case "${1:-}" in
     # The Dockerfile ARG default is authoritative; assert it landed.
     [[ "$(current_pin)" == "$new_ref" ]] || die "Dockerfile ARG OMPIG_SLIM_REF != $new_ref after bump"
 
-    report_go="internal/report/report.go"
-    sed -i "s/^const Version = \".*\"/const Version = \"${zoro_version}\"/" "$report_go"
-    grep -qE "^const Version = \"${zoro_version//./\\.}\"" "$report_go" \
-      || die "Version const not updated in $report_go"
-    printf '%s: Version -> %s (ompig-slim %s)\n' "$report_go" "$zoro_version" "$new_ref"
+    runtime_py="scripts/zoro_runtime.py"
+    sed -i 's/^VERSION = ".*"/VERSION = "'"$zoro_version"'"/' "$runtime_py"
+    grep -qF "VERSION = \"$zoro_version\"" "$runtime_py" \
+      || die "VERSION constant not updated in $runtime_py"
+    printf '%s: VERSION -> %s (ompig-slim %s)\n' "$runtime_py" "$zoro_version" "$new_ref"
     ;;
 esac

@@ -11,7 +11,7 @@ This skill is the sweep mechanics; `idor` covers the full class taxonomy and `br
 
 ## Harvesting
 
-From **every** response — yours and other agents' — extract into shared artifacts (`create_note` / scan artifacts):
+From **every** response — yours and other agents' — extract reusable values into shared artifact/note JSON files:
 
 - **Object IDs**: UUIDs, numeric IDs, hashes, slugs, composite keys (`{org}:{user}`), base64 node IDs (GraphQL Relay).
 - **Auth material**: bearer tokens, session cookies, API keys, signed URLs — tagged by principal and privilege level.

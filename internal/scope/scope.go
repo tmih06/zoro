@@ -7,8 +7,8 @@ package scope
 // The three extractions genuinely differ and are intentionally NOT unified
 // into one regex; they share normalization + classification underneath:
 //   - HostsInCommand: scheme://host literals + standalone IPs (bash guard)
-//   - HostsInProse:   bare dotted words in prose (plan scope check)
-//   - BlockedFetchURL: anchored prefix patterns (fetch_url SSRF guard)
+//   - HostsInProse:   bare dotted words in operator prose (target inference)
+//   - BlockedFetchURL: anchored prefix patterns (native-read URL SSRF guard)
 
 import (
 	"regexp"
@@ -194,19 +194,7 @@ func NewScope(target string, egressHosts []string) Scope {
 	return Scope{allowed: allowed, active: active}
 }
 
-// Allowed returns the allowed hosts (target-then-egress order).
-func (s Scope) Allowed() []string {
-	out := make([]string, len(s.allowed))
-	copy(out, s.allowed)
-	return out
-}
-
-// Allows reports symmetric label-boundary containment (no local exemption).
-func (s Scope) Allows(host string) bool {
-	return HostAllowed(NormalizeHost(host), s.allowed)
-}
-
-// Permits reports Allows or local-literal (the guard/plan test).
+// Permits reports HostAllowed or local-literal (the guard test).
 func (s Scope) Permits(host string) bool {
 	h := NormalizeHost(host)
 	return IsLocalLiteral(h) || HostAllowed(h, s.allowed)
@@ -225,19 +213,6 @@ func (s Scope) CommandViolations(command string) []string {
 			continue
 		}
 		violations = append(violations, host)
-	}
-	return violations
-}
-
-// ProseViolations returns out-of-scope host mentions in prose. No active
-// gate (plan behavior preserved); duplicates kept.
-func (s Scope) ProseViolations(text string) []string {
-	var violations []string
-	for _, host := range HostsInProse(text) {
-		host = NormalizeHost(host)
-		if !IsLocalLiteral(host) && !HostAllowed(host, s.allowed) {
-			violations = append(violations, host)
-		}
 	}
 	return violations
 }
