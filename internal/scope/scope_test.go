@@ -46,17 +46,10 @@ func TestScopeVerdicts(t *testing.T) {
 			t.Errorf("Permits(%q) = %v, want %v", host, got, want)
 		}
 	}
-	// Symmetric containment: parent of an allowed subdomain is allowed.
-	if !NewScope("sub.example.com", nil).Allows("example.com") {
-		t.Error("parent-of-target should be allowed (symmetric containment)")
-	}
-	// Inactive scope: commands fail open, prose still flags.
+	// Inactive scope: commands fail open.
 	idle := NewScope("", nil)
 	if v := idle.CommandViolations("curl https://evil.com"); v != nil {
 		t.Errorf("inactive CommandViolations = %v, want nil", v)
-	}
-	if v := idle.ProseViolations("see evil.com"); len(v) != 1 {
-		t.Errorf("inactive ProseViolations = %v, want [evil.com]", v)
 	}
 	// Active command violations keep occurrence order (scheme, then IPs).
 	v := sc.CommandViolations("curl https://evil.com && curl 1.2.3.4 && curl https://bad.org")

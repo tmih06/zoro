@@ -345,12 +345,15 @@ RUN groupadd -r agent && useradd -m -g agent -d /home/agent agent
 COPY --from=ompig-fetch /out/ompig-slim /usr/local/bin/ompig-slim
 COPY --from=zoro-build /out/zoro /opt/zoro/zoro
 COPY scripts/zoro_runtime.py /opt/zoro/zoro-runtime.py
+COPY scripts/agent_assets.py /opt/zoro/agent-assets.py
+COPY internal/prompt/assets /opt/zoro/assets
 COPY docker/zoro-entrypoint.sh /usr/local/bin/zoro-entrypoint
 RUN chmod 755 /usr/local/bin/zoro-entrypoint /opt/zoro/zoro /usr/local/bin/ompig-slim \
     && printf '#!/bin/sh\nexec /opt/venv/bin/python3 /opt/zoro/zoro-runtime.py "$@"\n' > /usr/local/bin/zoro-tool \
-    && chmod 755 /usr/local/bin/zoro-tool \
+    && printf '#!/bin/sh\nexec /opt/venv/bin/python3 /opt/zoro/agent-assets.py --asset-root /opt/zoro/assets "$@"\n' > /usr/local/bin/zoro-install-assets \
+    && chmod 755 /usr/local/bin/zoro-tool /usr/local/bin/zoro-install-assets \
     && mkdir -p /workspace /tmp/zoro-scratch \
-    && HOME=/home/agent /opt/zoro/zoro --install-assets \
+    && HOME=/home/agent zoro-install-assets \
     && HOME=/home/agent ompig-slim install /opt/zoro/zoro \
     && chown -R agent:agent /home/agent /workspace /tmp/zoro-scratch
 

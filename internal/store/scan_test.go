@@ -1,22 +1,19 @@
 package store
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 
-	"github.com/tmih06/zoro/internal/params"
-	"github.com/tmih06/zoro/internal/report"
 	"github.com/tmih06/zoro/internal/scope"
 )
 
 func newBoundScan(t *testing.T) (*Store, *Scan) {
 	t.Helper()
 	st := NewStore(t.TempDir(), "k")
-	if _, err := st.BeginScan("example.com", "quick", true); err != nil {
+	if _, err := st.BeginScan("example.com", "quick"); err != nil {
 		t.Fatal(err)
 	}
 	sc, err := st.BoundScan()
@@ -81,10 +78,10 @@ func TestImplicitScanWorkspaceLifecycle(t *testing.T) {
 	}
 }
 
-func TestStoreScanWorkspaceAndReportRoundTrip(t *testing.T) {
+func TestStoreScanWorkspaceAndEgressScope(t *testing.T) {
 	dir := t.TempDir()
 	st := NewStore(dir, "sess1")
-	scan, err := st.BeginScan("example.com", "quick", true)
+	scan, err := st.BeginScan("example.com", "quick")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,21 +102,5 @@ func TestStoreScanWorkspaceAndReportRoundTrip(t *testing.T) {
 	}
 	if scope.IsPublicEgressHost("169.254.169.254") || scope.IsPublicEgressHost("db.internal") || scope.IsPublicEgressHost("192.168.1.5") {
 		t.Fatal("internal hosts must be refused")
-	}
-	score := 7.5
-	rep := &report.Report{
-		ID: "vuln-0001", FindingClass: report.FindingDynamic, Agent: "reporter", CreatedAt: params.IsoNow(), UpdatedAt: params.IsoNow(),
-		Revisions: []report.Revision{}, Title: "Test finding", Severity: "high", Cvss: &score,
-		Description: "d", Target: "example.com",
-	}
-	data, err := json.MarshalIndent(rep, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := sst.store.atomicWrite(filepath.Join(sst.Dir(), "reports", "vuln-0001.json"), data); err != nil {
-		t.Fatal(err)
-	}
-	if got := sst.ListReports(); len(got) != 1 || got[0].ID != "vuln-0001" || got[0].Title != "Test finding" {
-		t.Fatalf("native report file not listed: %#v", got)
 	}
 }

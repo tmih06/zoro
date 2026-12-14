@@ -55,7 +55,7 @@ func guardShellCommand(b session.BoundScope, cmd, label string) (bool, string) {
 	return false, ""
 }
 
-// zoroScanTarget preserves the removed scan tool's scope boundary: the first
+// zoroScanTarget preserves the former scan extension's scope boundary: the first
 // structured scan target becomes this session's target when target inference
 // has not already done so. The CLI grammar is `zoro-tool scan MODE TARGET`.
 func zoroScanTarget(cmd string) string {

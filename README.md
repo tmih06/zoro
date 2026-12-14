@@ -37,7 +37,7 @@ The remastered extension follows ompig-slim's tool-selection model instead of sh
 - Measured first-turn system prompt fell from **102,333 chars to 14,264 chars**; the zoro overlay itself is ~5 KB because methodology moved behind the skill index.
 - Measured declared tools fell from **52 to 15**, and all 15 are native/orchestration tools; zoro-specific direct declarations fell from 47 to 0.
 - Specialist delegation now uses ompig-slim v0.3.3 built-ins directly: dynamic `pentest-*` `modelTags` roles, per-role system prompts, `new_subagent`, and `codemode`/`Promise.all` fan-in. Role children receive ompig-slim's narrow native role loadout directly with no zoro schemas at all.
-- Methodology is still embedded and complete, but it is installed as one native `zoro-pentest` skill with per-topic references loaded just-in-time (including scan-state JSON schemas).
+- Methodology remains complete, but it is installed from filesystem assets as one native `zoro-pentest` skill with per-topic references loaded just-in-time (including scan-state JSON schemas).
 
 The trade-off is intentional: report writing, ordinary state CRUD, shell work, scan helpers, and interactive sessions all use ompig-slim native tools or normal CLI commands, so zoro adds no provider-visible tool schema.
 
@@ -73,6 +73,7 @@ Native `bash` covers ordinary commands and `run_in_background: true` covers mana
 | `zoro-tool fetch` | SSRF-guarded external-intel fetch; no redirects, injection-sanitized |
 | `zoro-tool verify-sqli` / `verify-ssti` / `verify-path-traversal` / `verify-timing` / `diff-probe` | Controlled exploit verification using baseline-vs-probe differentials |
 | `zoro-tool totp` | Generate MFA tokens |
+| `zoro-tool report` | Internal rolling final-report assembler invoked by the extension lifecycle |
 | `$SCAN_DIR/egress/*.json` | Native state declarations for approved public third-party egress endpoints |
 
 Everything else is native file state: `notes/`, `coverage/`, `artifacts/`, `attack-path/`, `signals/`, `candidates/`, `verdicts/`, `degradation/`, `threat-models/`, `egress/`, reports, report revisions/disprovals, and `plan.json` are ordinary JSON/Markdown under the scan directory and are handled with `read`/`write`/`edit`. `references/coordination/state_files.md` documents the schemas just-in-time, including exact vulnerability and dependency report formats.
@@ -92,7 +93,7 @@ Native ompig-slim v0.3.3 dynamic subagent roles, all sharing the scan-state stor
 | `pentest-pivot` | Lateral movement / internal-network pivoting |
 | `pentest-reporter` | Files reports, including inline fixes for white-box findings |
 
-`zoro --install-assets` writes each role's system prompt under `~/.pi/agent/prompts/` and merges zoro-owned `modelTags.<role>` entries (`subagent: true`, prompt path, display metadata) plus default `modelRoles.<role> = "@default"` assignments into `settings.json`. Existing unrelated settings, custom roles, and user-chosen pentest role model assignments are preserved.
+`zoro-install-assets` is a baked generic Python/config helper. It copies each role's system prompt under `~/.pi/agent/prompts/` and merges zoro-owned `modelTags.<role>` entries (`subagent: true`, prompt path, display metadata) plus default `modelRoles.<role> = "@default"` assignments into `settings.json`. Existing unrelated settings, custom roles, and user-chosen pentest role model assignments are preserved.
 
 Minimal specialist invocation uses `new_subagent` directly:
 
@@ -112,7 +113,7 @@ Role prompts use only native tools plus `zoro-tool` CLI commands. Because zoro r
 
 ## Skills
 
-81 methodology references remain embedded under `assets/skills/`: scan modes, reconnaissance, vulnerability classes, analysis, coordination, custom workflows, frameworks, protocols, technologies, cloud, and tooling.
+81 methodology references live as plain files under `internal/prompt/assets/skills/` and are baked into the image: scan modes, reconnaissance, vulnerability classes, analysis, coordination, custom workflows, frameworks, protocols, technologies, cloud, and tooling.
 
 At runtime they are materialized as one ompig-slim-native skill and contributed through ompig-slim's `resources_discover` extension point (so child agents inherit the same skill entry):
 
@@ -128,7 +129,7 @@ At runtime they are materialized as one ompig-slim-native skill and contributed 
 Per-scan state lives under `<workspace>/.zoro/sessions/<session-key>/` (key derived from the ompig-slim transcript identity; resuming the same session reuses its interrupted scan). State directories are `0700` with atomic writes and symlink refusals:
 
 ```
-active.json                  -> { scanId, dir, target, scanMode, sandboxed, startedAt }
+active.json                  -> { scanId, dir, target, scanMode, startedAt }
 scans/<scanId>/
   notes/ coverage/ egress/ artifacts/ signals/ candidates/ verdicts/
   attack-path/ degradation/ plan.json
@@ -154,16 +155,13 @@ sandbox/                tools-apt.txt / tools-pip.txt / tempmail.py
 cmd/zoro/               standalone extension binary
 zoro/                   plugin assembly: Extension factory and host adapter
 internal/
-  tools/                automatic rolling final-report assembly
   store/                .zoro scan-workspace store + bound Scan handle
-  report/               typed report module, renderers, CVSS/CWE
   scope/                host-scope policy module
-  evidence/             proof vocabulary for unfinished-gap disclosure
   session/              per-session scoping + agent-dir resolution
-  prompt/               compact overlay builder + embedded skill/role/theme assets
-  params/               leaf helpers
+  prompt/               compact overlay builder + filesystem skill/role/theme assets
 scripts/smoke.py        fake-model E2E for overlay/native roles/workspace/reporting/zero tools
-scripts/zoro_runtime.py dependency-free zoro-tool CLI implementation
+scripts/zoro_runtime.py dependency-free zoro-tool CLI + rolling report implementation
+scripts/agent_assets.py generic baked filesystem/config installer for roles, skill, theme, settings
 scripts/fetch-ompig-release.sh
 ```
 
@@ -172,7 +170,7 @@ scripts/fetch-ompig-release.sh
 Requires Go and a staged PiG SDK (any ompig-slim run stages one under `~/.pi/state/pigsdk/`; `make` targets wire it in via a temporary `replace` and remove it afterwards):
 
 ```sh
-make test       # go vet + unit tests
+make test       # go vet + Go/Python unit tests
 make build      # -> bin/zoro
 make validate   # ompig-slim install --validate-only
 make smoke      # fake-model E2E against ./bin/ompig-slim or OMPIG_SLIM_BIN

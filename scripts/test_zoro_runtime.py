@@ -7,6 +7,7 @@ import pathlib
 import subprocess
 import threading
 import time
+import tempfile
 import urllib.parse
 import unittest
 import shutil
@@ -91,7 +92,6 @@ class RuntimeCliTest(unittest.TestCase):
         self.assertTrue(out["diff"]["reflected"])
         self.assertGreater(out["diff"]["length_delta"], 100)
 
-
     def test_tmux_terminal_round_trip(self):
         if shutil.which("tmux") is None:
             self.skipTest("tmux not installed")
@@ -110,6 +110,65 @@ class RuntimeCliTest(unittest.TestCase):
             self.assertIn(session, [row["id"] for row in rows])
         finally:
             self.run_cli("terminal", "kill", session)
+
+    def test_transcript_usage_waits_for_complete_lines(self):
+        cache_path = pathlib.Path("/tmp/zoro-report-metrics-cache.json")
+        cache_path.unlink(missing_ok=True)
+        with tempfile.TemporaryDirectory() as td:
+            path = pathlib.Path(td) / "session.jsonl"
+            row = {"timestamp": "2026-01-01T00:00:00Z", "message": {"role": "assistant", "usage": {"input": 3, "output": 4, "totalTokens": 7}}}
+            raw = json.dumps(row)
+            path.write_text(raw)
+            cache = {}
+            usage, _, _, runs = runtime.transcript_usage(str(path), cache)
+            self.assertEqual((usage["totalTokens"], runs, cache[str(path)]["size"]), (0, 0, 0))
+            with path.open("a") as f:
+                f.write("\n" + json.dumps(row) + "\n")
+            usage, _, _, runs = runtime.transcript_usage(str(path), cache)
+            self.assertEqual((usage["totalTokens"], runs), (14, 2))
+        cache_path.unlink(missing_ok=True)
+
+    def test_subagent_transcripts_are_owner_scoped(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            session = root / "2026-01-01_root123.jsonl"
+            session.write_text("")
+            own = root / "subagents" / "root123" / "child.jsonl"
+            other = root / "subagents" / "other999" / "child.jsonl"
+            nested = root / "subagents" / "root123" / "subagents" / "agent_child" / "grand.jsonl"
+            for path in (own, other, nested):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("")
+            self.assertEqual(runtime.subagent_transcripts(str(session)), sorted([str(own), str(nested)]))
+
+    def test_report_assembly(self):
+        with tempfile.TemporaryDirectory() as td:
+            scan = pathlib.Path(td)
+            for bucket in ("notes", "coverage", "reports", "degradation"):
+                (scan / bucket).mkdir()
+            (scan / "notes" / "n1.json").write_text(json.dumps({
+                "id": "n1", "title": "RCE proof", "category": "findings", "content": "uid=0(root)", "createdAt": "2026-01-01T00:00:00.000Z"
+            }))
+            (scan / "coverage" / "c1.json").write_text(json.dumps({
+                "id": "c1", "surface": "/api", "riskArea": "injection", "outcome": "needs_follow_up", "evidence": "timeout", "createdAt": "2026-01-01T00:00:00.000Z"
+            }))
+            (scan / "reports" / "r1.json").write_text(json.dumps({
+                "id": "vuln-0001", "title": "Command injection", "severity": "high", "status": "confirmed",
+                "cwe": "CWE-78", "cvss": 8.6, "target": "https://example.com", "endpoint": "https://example.com/x",
+                "method": "GET", "description": "desc", "evidence": "uid=0(root)", "createdAt": "2026-01-01T00:00:01.000Z"
+            }))
+            out = self.run_cli("report", str(scan), "--scan-id", "scan-test", "--target", "example.com",
+                               "--scan-mode", "quick", "--started-at", "2026-01-01T00:00:00.000Z")
+            self.assertTrue(out["written"])
+            payload = json.loads((scan / "final-report.json").read_text())
+            self.assertEqual(len(payload["findings"]), 1)
+            self.assertEqual(payload["findings"][0]["cvss"], 8.6)
+            self.assertIn("incomplete", payload)
+            self.assertIn("disproven_findings", payload)
+            self.assertIn("uid=0(root)", (scan / "final-report.md").read_text() + (scan / "final-report.sarif").read_text())
+            sarif = json.loads((scan / "final-report.sarif").read_text())
+            self.assertEqual(sarif["version"], "2.1.0")
+            self.assertEqual(sarif["runs"][0]["results"][0]["ruleId"], "CWE-78")
 
     def test_scan_parsers(self):
         xml = """<?xml version='1.0'?><nmaprun><host><ports>

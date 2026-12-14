@@ -1,12 +1,12 @@
 package store
 
 // Scan-state store. Zoro runs entirely inside its container, so there is
-// no sandbox control plane — just this file-backed store.
+// no sandbox control plane — just this file-backed store and its bound scan handle.
 //
 // Layout (per ompig-slim session, under the workspace checkout):
 //
 //	<project>/.zoro/sessions/<session-key>/
-//	  active.json                      -> { scanId, dir, target, scanMode, sandboxed, startedAt }
+//	  active.json                      -> { scanId, dir, target, scanMode, startedAt }
 //	  scans/<scanId>/
 //	    notes/<id>.json                -> one file per note (append-only, no RMW races)
 //	    coverage/<id>.json             -> one file per coverage entry
@@ -23,9 +23,11 @@ package store
 //	    final-report.json              -> automatic final report payload (+ .md/.sarif)
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -35,12 +37,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tmih06/zoro/internal/params"
-	"github.com/tmih06/zoro/internal/report"
+	"github.com/tmih06/zoro/internal/scope"
 )
 
 // Store is one session's view of the .zoro tree. All methods are safe for
-// concurrent use by the extension's tool handlers (file writes are atomic).
+// concurrent use by extension lifecycle handlers (file writes are atomic).
 type Store struct {
 	ProjectRoot string
 	Key         string // session key; "" = legacy flat .zoro root
@@ -49,6 +50,69 @@ type Store struct {
 func SessionKeyFor(identity string) string {
 	sum := sha256.Sum256([]byte(identity))
 	return hex.EncodeToString(sum[:])[:24]
+}
+
+func isoNow() string { return time.Now().UTC().Format("2006-01-02T15:04:05.000Z") }
+
+func randHex(n int) string {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		return fmt.Sprintf("%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b)
+}
+
+// ErrNoScan is returned by BoundScan when no scan dir resolves.
+var ErrNoScan = errors.New("no active scan")
+
+// NewStore constructs a session Store.
+func NewStore(projectRoot, key string) *Store {
+	return &Store{ProjectRoot: projectRoot, Key: key}
+}
+
+// Scan is a bound handle to one scan directory.
+type Scan struct {
+	store  *Store
+	dir    string
+	record *ActiveScan
+}
+
+// BoundScan resolves the session's active scan workspace.
+func (s *Store) BoundScan() (*Scan, error) {
+	rec := s.ActiveScan()
+	if rec == nil {
+		return nil, ErrNoScan
+	}
+	return &Scan{store: s, dir: rec.Dir, record: rec}, nil
+}
+
+// Dir is the scan directory path.
+func (s *Scan) Dir() string { return s.dir }
+
+// Record is the active scan workspace metadata.
+func (s *Scan) Record() *ActiveScan { return s.record }
+
+// Scope builds the host-scope verdict for this scan. Native egress JSON is
+// filtered here as well as in the schema guidance so malformed/private entries
+// cannot become guard exceptions merely because they were written to disk.
+func (s *Scan) Scope() scope.Scope {
+	target := ""
+	if s.record != nil {
+		target = s.record.Target
+	}
+	var egress []string
+	for _, e := range s.ListEgress() {
+		if host := scope.NormalizeHost(e.Host); scope.IsPublicEgressHost(host) {
+			egress = append(egress, host)
+		}
+	}
+	return scope.NewScope(target, egress)
+}
+
+func (s *Scan) ListEgress() []EgressEndpoint {
+	out := listJSON[EgressEndpoint](filepath.Join(s.dir, "egress"))
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt < out[j].CreatedAt })
+	return out
 }
 
 // --- directory plumbing -----------------------------------------------------
@@ -105,7 +169,7 @@ func (s *Store) atomicWrite(path string, data []byte) error {
 	if err := s.ensureDir(filepath.Dir(path)); err != nil {
 		return err
 	}
-	tmp := fmt.Sprintf("%s.tmp-%d-%s", path, os.Getpid(), params.RandHex(4))
+	tmp := fmt.Sprintf("%s.tmp-%d-%s", path, os.Getpid(), randHex(4))
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
 	}
@@ -141,10 +205,6 @@ func listJSON[T any](dir string) []T {
 	return out
 }
 
-var validIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
-
-func validID(id string) bool { return validIDRe.MatchString(id) }
-
 // --- session scan workspace ------------------------------------------------
 
 // ActiveScan is the active.json record.
@@ -153,7 +213,6 @@ type ActiveScan struct {
 	Dir       string `json:"dir"`
 	Target    string `json:"target"`
 	ScanMode  string `json:"scanMode"`
-	Sandboxed bool   `json:"sandboxed"`
 	StartedAt string `json:"startedAt"`
 }
 
@@ -186,7 +245,7 @@ func (s *Store) EnsureScan() (*ActiveScan, error) {
 	if scan := s.ActiveScan(); scan != nil {
 		return scan, nil
 	}
-	return s.BeginScan("", "standard", true)
+	return s.BeginScan("", "standard")
 }
 
 // SetScanTargetIfEmpty records the first authoritative target inference for
@@ -229,8 +288,8 @@ func (s *Store) SetScanMode(scanMode string) error {
 }
 
 // BeginScan creates the session scan workspace record.
-func (s *Store) BeginScan(target, scanMode string, sandboxed bool) (*ActiveScan, error) {
-	scanID := fmt.Sprintf("scan-%s-%s", strconv.FormatInt(time.Now().UnixMilli(), 36), params.RandHex(3))
+func (s *Store) BeginScan(target, scanMode string) (*ActiveScan, error) {
+	scanID := fmt.Sprintf("scan-%s-%s", strconv.FormatInt(time.Now().UnixMilli(), 36), randHex(3))
 	dir := filepath.Join(s.scansDir(), scanID)
 	if err := s.ensureDir(dir); err != nil {
 		return nil, err
@@ -242,7 +301,7 @@ func (s *Store) BeginScan(target, scanMode string, sandboxed bool) (*ActiveScan,
 	}
 	scan := &ActiveScan{
 		ScanID: scanID, Dir: dir, Target: target, ScanMode: scanMode,
-		Sandboxed: sandboxed, StartedAt: params.IsoNow(),
+		StartedAt: isoNow(),
 	}
 	data, err := json.MarshalIndent(scan, "", "  ")
 	if err != nil {
@@ -257,50 +316,6 @@ func (s *Store) BeginScan(target, scanMode string, sandboxed bool) (*ActiveScan,
 // ActiveScan returns the validated active scan, if any.
 func (s *Store) ActiveScan() *ActiveScan { return s.readActiveScan(s.activeFile()) }
 
-// ScanDir resolves the session scan workspace.
-func (s *Store) scanDir() string {
-	if a := s.readActiveScan(s.activeFile()); a != nil {
-		return a.Dir
-	}
-	return ""
-}
-
-// Tool handlers obtain the bound handle via Store.BoundScan (see scan.go).
-
-// --- notes ------------------------------------------------------------------
-
-type Note struct {
-	ID        string   `json:"id"`
-	Title     string   `json:"title"`
-	Content   string   `json:"content"`
-	Category  string   `json:"category"`
-	Tags      []string `json:"tags"`
-	Agent     string   `json:"agent"`
-	CreatedAt string   `json:"createdAt"`
-	UpdatedAt string   `json:"updatedAt"`
-}
-
-// --- coverage ---------------------------------------------------------------
-
-type CoverageHistoryEntry struct {
-	Outcome  string `json:"outcome"`
-	Evidence string `json:"evidence"`
-	At       string `json:"at"`
-	Agent    string `json:"agent"`
-}
-
-type CoverageEntry struct {
-	ID        string                 `json:"id"`
-	Surface   string                 `json:"surface"`
-	RiskArea  string                 `json:"riskArea"`
-	Outcome   string                 `json:"outcome"`
-	Evidence  string                 `json:"evidence"`
-	Agent     string                 `json:"agent"`
-	CreatedAt string                 `json:"createdAt"`
-	UpdatedAt string                 `json:"updatedAt"`
-	History   []CoverageHistoryEntry `json:"history"`
-}
-
 // --- egress -----------------------------------------------------------------
 
 type EgressEndpoint struct {
@@ -309,55 +324,4 @@ type EgressEndpoint struct {
 	Purpose   string `json:"purpose"`
 	Agent     string `json:"agent"`
 	CreatedAt string `json:"createdAt"`
-}
-
-// --- degradation ------------------------------------------------------------
-
-type Degradation struct {
-	ID        string `json:"id"`
-	Reason    string `json:"reason"`
-	Detail    string `json:"detail"`
-	Agent     string `json:"agent"`
-	CreatedAt string `json:"createdAt"`
-}
-
-// --- reports ----------------------------------------------------------------
-
-// Report storage on the bound Scan (typed value defined in report.go).
-// Persistence stays here; shape/transitions live in the report module.
-
-func (s *Scan) GetReport(id string) *report.Report {
-	if !validID(id) {
-		return nil
-	}
-	r, ok := readJSONFile[report.Report](filepath.Join(s.dir, "reports", id+".json"))
-	if !ok {
-		return nil
-	}
-	return r
-}
-
-func (s *Scan) ListReports() []report.Report {
-	out := listJSON[report.Report](filepath.Join(s.dir, "reports"))
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].CreatedAt < out[j].CreatedAt
-	})
-	return out
-}
-
-// WriteFinalReport writes final-report.json/.md/.sarif for an automatic final report payload.
-func (s *Scan) WriteFinalReport(payload report.FinalReport) error {
-	data, err := json.MarshalIndent(payload, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := s.store.atomicWrite(filepath.Join(s.dir, "final-report.json"), data); err != nil {
-		return err
-	}
-	if err := s.store.atomicWrite(filepath.Join(s.dir, "final-report.md"),
-		[]byte(report.RenderFinalReportMarkdown(payload))); err != nil {
-		return err
-	}
-	return s.store.atomicWrite(filepath.Join(s.dir, "final-report.sarif"),
-		[]byte(report.RenderSarif(payload)))
 }

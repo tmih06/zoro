@@ -34,7 +34,7 @@ $SCAN_DIR/
 3. Prefer editing an existing coverage/report/candidate entry over writing a duplicate.
 4. Every `needs_follow_up`, `ruled_out`, or `not_applicable` coverage closure needs concrete evidence.
 5. Zoro automatically parses these files into rolling `final-report.*` artifacts. Invalid JSON is ignored, so validate mentally before writing and reread important files afterward. If `executive-summary.md` exists in the scan root, its text becomes the final report executive summary.
-6. Use native file tools only for data. Runtime helpers are container commands: `zoro-tool scan|fetch|terminal|verify-sqli|verify-ssti|verify-path-traversal|verify-timing|diff-probe|totp`. Reports are also native files. Use `bash` with `run_in_background: true` for ordinary non-blocking jobs and `zoro-tool terminal` only for post-spawn interactive stdin.
+6. Use native file tools only for data. Runtime helpers are container commands: `zoro-tool scan|fetch|terminal|verify-sqli|verify-ssti|verify-path-traversal|verify-timing|diff-probe|totp`; zoro invokes `zoro-tool report` automatically. Reports are also native files. Use `bash` with `run_in_background: true` for ordinary non-blocking jobs and `zoro-tool terminal` only for post-spawn interactive stdin.
 
 ## Notes — `notes/<note-id>.json`
 

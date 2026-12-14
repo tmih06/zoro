@@ -166,7 +166,7 @@ jobs:
             # NB: no `grep -q` — under pipefail an early grep exit can SIGPIPE
             # git show and flip the pipeline status nondeterministically.
             if ! git show "${tag}:Dockerfile" 2>/dev/null | grep -E "^ARG OMPIG_SLIM_REF=${eff//./\\.}$" >/dev/null \
-               || ! git show "${tag}:internal/report/report.go" 2>/dev/null | grep -E "^const Version = \"${existing//./\\.}\"" >/dev/null; then
+               || ! git show "${tag}:scripts/zoro_runtime.py" 2>/dev/null | grep -E "^VERSION = \"${existing//./\\.}\"" >/dev/null; then
               reason="tag $tag exists but its content does not match ompig $eff — manual intervention needed"
               return
             fi
@@ -343,7 +343,7 @@ jobs:
             # continuing to the CI gate/dispatch steps instead of failing.
             existing_commit="$(git rev-parse "v${ZORO_VERSION}^{commit}")"
             if git show "$existing_commit:Dockerfile" | grep -xF "ARG OMPIG_SLIM_REF=$TARGET" >/dev/null \
-               && git show "$existing_commit:internal/report/report.go" | grep -xF "const Version = \"$ZORO_VERSION\"" >/dev/null; then
+               && git show "$existing_commit:scripts/zoro_runtime.py" | grep -xF "VERSION = \"$ZORO_VERSION\"" >/dev/null; then
               echo "tag v${ZORO_VERSION} already exists at matching commit $existing_commit — continuing to CI gate/dispatch"
               {
                 echo "pushed=true"
@@ -356,7 +356,7 @@ jobs:
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Dockerfile .github/workflows/ci.yml README.md Makefile run.sh internal/report/report.go
+          git add Dockerfile .github/workflows/ci.yml README.md Makefile run.sh scripts/zoro_runtime.py
           git fetch origin master
           remote_tip="$(git rev-parse origin/master)"
           tag_target=""
@@ -375,7 +375,7 @@ jobs:
             # only proceed if remote master already contains this exact
             # bump, and tag that tip instead of pushing our stale commit.
             if git show "$remote_tip:Dockerfile" | grep -xF "ARG OMPIG_SLIM_REF=$TARGET" >/dev/null \
-               && git show "$remote_tip:internal/report/report.go" | grep -xF "const Version = \"$ZORO_VERSION\"" >/dev/null; then
+               && git show "$remote_tip:scripts/zoro_runtime.py" | grep -xF "VERSION = \"$ZORO_VERSION\"" >/dev/null; then
               echo "remote master already contains the $TARGET bump (stale checkout) — tagging remote tip $remote_tip"
               tag_target="$remote_tip"
             else

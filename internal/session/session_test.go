@@ -8,21 +8,6 @@ import (
 	"github.com/tmih06/zoro/internal/store"
 )
 
-func TestCallerAgentForScope(t *testing.T) {
-	root := CallerAgentForScope(false, "/tmp/2026-01-01_root.jsonl", "root-id")
-	if root != "2026-01-01_root" {
-		t.Fatalf("root caller = %q", root)
-	}
-	child := CallerAgentForScope(true, "/tmp/subagents/root/2026-01-01_agent_1.jsonl", "agent_1")
-	if child != "agent_1" {
-		t.Fatalf("child caller = %q", child)
-	}
-	fallback := CallerAgentForScope(true, "/tmp/subagents/root/2026-01-01_child.jsonl", "")
-	if fallback != "2026-01-01_child" {
-		t.Fatalf("child fallback caller = %q", fallback)
-	}
-}
-
 func TestResolveScopeUsesOmpigSubagentOwnerTranscript(t *testing.T) {
 	root := t.TempDir()
 	sessionDir := filepath.Join(root, "agent", "sessions", "--work--")

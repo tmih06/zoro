@@ -52,7 +52,7 @@ func TestGuardTable(t *testing.T) {
 		t.Fatal("later structured scan must obey the established target")
 	}
 	b, st = testBoundScope(t)
-	if _, err := st.BeginScan("example.com", "quick", true); err != nil {
+	if _, err := st.BeginScan("example.com", "quick"); err != nil {
 		t.Fatal(err)
 	}
 	if blocked, reason := guardToolCall(b, "bash", map[string]any{"command": "curl https://evil.com"}); !blocked || !strings.Contains(reason, "out-of-scope") {

@@ -13,18 +13,18 @@ package zoro
 // This file is the thin host adapter around ompig-slim lifecycle events.
 
 import (
-	"encoding/json"
-	"fmt"
+	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
 	"github.com/tmih06/zoro/internal/prompt"
 	"github.com/tmih06/zoro/internal/scope"
 	"github.com/tmih06/zoro/internal/session"
-	"github.com/tmih06/zoro/internal/tools"
 )
 
 // Extension is the factory ompig-slim loads (source form) or the standalone
@@ -32,7 +32,6 @@ import (
 func Extension() *sdk.Extension {
 	e := sdk.New("zoro")
 	e.OnEvent(sdk.EventResourcesDiscover, func(ctx sdk.Context, _ map[string]any) (any, error) {
-		installAssets(session.BindScope(ctx))
 		agentDir := session.AgentDir()
 		result := map[string]any{}
 		skillPath := filepath.Join(agentDir, "skills", prompt.SkillName, "SKILL.md")
@@ -106,12 +105,22 @@ func beforeAgentStart(ctx sdk.Context, data map[string]any) (any, error) {
 // not generate a report, while any coverage/degradation/filed-finding state
 // does. Open follow-ups and unfiled proof notes remain visible as gaps.
 func refreshFinalReport(b session.BoundScope) {
-	bound, err := b.Scope.Store.BoundScan()
-	if err != nil || !tools.HasFinalReportInput(bound) {
+	scan := b.Scope.Store.ActiveScan()
+	if scan == nil {
 		return
 	}
-	_ = tools.WriteFinalReport(bound, b.SessionFile,
-		"Authorized security test session. See findings, coverage, and open follow-ups for current status.")
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "zoro-tool", "report", scan.Dir,
+		"--session-file", b.SessionFile,
+		"--scan-id", scan.ScanID,
+		"--target", scan.Target,
+		"--scan-mode", scan.ScanMode,
+		"--started-at", scan.StartedAt,
+		"--summary", "Authorized security test session. See findings, coverage, and open follow-ups for current status.")
+	// Reporting is best-effort and container-first: zoro-tool is baked into the
+	// image, while a missing/failing helper must never interrupt the agent turn.
+	_ = cmd.Run()
 }
 
 var targetKeywordRe = regexp.MustCompile(`\b(target|scope|authoriz\w*|scan|pentest|test|security|assess|audit|vulnerab\w*|exploit|recon)\b`)
@@ -152,7 +161,7 @@ func inferAuthorizedTarget(text string) string {
 		if !explicit && !bareTargetLine {
 			continue
 		}
-		for _, host := range scopeHostsInProse(line) {
+		for _, host := range scope.HostsInProse(line) {
 			if !plausibleTargetHost(host) || seen[host] {
 				continue
 			}
@@ -179,13 +188,6 @@ func inferScanMode(text string) string {
 	default:
 		return ""
 	}
-}
-
-// scopeHostsInProse is a tiny indirection so target inference uses the same
-// host extraction/normalization rules as the scope package without exposing a
-// second regex dialect here.
-func scopeHostsInProse(text string) []string {
-	return scope.HostsInProse(text)
 }
 
 // ensureDiscoveryTools activates only ompig-slim's existing tool-discovery
@@ -266,164 +268,4 @@ func refreshesFinalReport(toolName string) bool {
 		return true
 	}
 	return false
-}
-
-// --- baked asset installation ---------------------------------------------------
-
-func installAssets(b session.BoundScope) {
-	if b.Scope.Child {
-		return
-	}
-	_ = InstallAssets()
-}
-
-// InstallAssets installs zoro-managed role prompts, role settings, skill,
-// theme, and subagent enablement files into ompig-slim's agent directory. The
-// container entrypoint calls this before the harness starts because
-// ompig-slim loads SettingsManager and subagent role configuration during
-// startup; it also migrates existing zoro-home volumes.
-func InstallAssets() error {
-	agentDir := session.AgentDir()
-	if abs, err := filepath.Abs(agentDir); err == nil {
-		agentDir = abs
-	}
-	var firstErr error
-	remember := func(err error) {
-		if err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
-
-	roleDir := filepath.Join(agentDir, "prompts")
-	remember(os.MkdirAll(roleDir, 0o755))
-	for _, specialist := range prompt.Specialists() {
-		if specialist.Name == "" {
-			continue
-		}
-		remember(writeFileIfChanged(filepath.Join(roleDir, specialist.Name+".md"), []byte(prompt.RolePrompt(specialist)), 0o644))
-		// Zoro owned these typed-agent files in earlier installations. v0.3.3
-		// uses native dynamic roles instead, so stale copies would only be
-		// unused duplicate definitions in the agents directory.
-		if err := os.Remove(filepath.Join(agentDir, "agents", specialist.Name+".md")); err != nil && !os.IsNotExist(err) {
-			remember(err)
-		}
-	}
-
-	remember(prompt.WriteSkillBundle(filepath.Join(agentDir, "skills", prompt.SkillName)))
-	if len(prompt.ThemeBytes) > 0 {
-		destDir := filepath.Join(agentDir, "themes")
-		remember(os.MkdirAll(destDir, 0o755))
-		remember(writeFileIfChanged(filepath.Join(destDir, "pentest-red.json"), prompt.ThemeBytes, 0o644))
-	}
-
-	settingsPath := filepath.Join(agentDir, "subagents.json")
-	if _, err := os.Stat(settingsPath); err != nil {
-		remember(os.MkdirAll(agentDir, 0o755))
-		remember(writeFileIfChanged(settingsPath, []byte("{\"enabled\": true}\n"), 0o644))
-	}
-	remember(ensureRoleSettings(agentDir))
-	return firstErr
-}
-
-func writeFileIfChanged(path string, data []byte, mode os.FileMode) error {
-	if existing, err := os.ReadFile(path); err == nil && string(existing) == string(data) {
-		return nil
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(path, data, mode)
-}
-
-func objectMember(root map[string]any, key string) (map[string]any, bool) {
-	value, ok := root[key].(map[string]any)
-	if !ok {
-		value = map[string]any{}
-		root[key] = value
-		return value, true
-	}
-	return value, false
-}
-
-func roleDisplayName(name string) string {
-	short := strings.TrimPrefix(name, "pentest-")
-	if short == "" {
-		return name
-	}
-	return strings.ToUpper(short[:1]) + short[1:]
-}
-
-// ensureRoleSettings adopts ompig-slim v0.3.3's native dynamic role system.
-// Zoro owns only the pentest-* role entries; unrelated settings, model roles,
-// tags, file permissions, and user-chosen pentest role model assignments are
-// preserved.
-func ensureRoleSettings(agentDir string) error {
-	path := filepath.Join(agentDir, "settings.json")
-	root := map[string]any{}
-	var fileMode os.FileMode = 0o600
-	if info, err := os.Stat(path); err == nil {
-		fileMode = info.Mode().Perm()
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		if len(strings.TrimSpace(string(data))) > 0 {
-			if err := json.Unmarshal(data, &root); err != nil {
-				return fmt.Errorf("parse %s: %w", path, err)
-			}
-		}
-	}
-	changed := false
-	modelRoles, rolesChanged := objectMember(root, "modelRoles")
-	changed = changed || rolesChanged
-	modelTags, tagsChanged := objectMember(root, "modelTags")
-	changed = changed || tagsChanged
-	for _, specialist := range prompt.Specialists() {
-		if specialist.Name == "" {
-			continue
-		}
-		if current, _ := modelRoles[specialist.Name].(string); strings.TrimSpace(current) == "" {
-			modelRoles[specialist.Name] = "@default"
-			changed = true
-		}
-		tag, _ := modelTags[specialist.Name].(map[string]any)
-		if tag == nil {
-			tag = map[string]any{}
-			modelTags[specialist.Name] = tag
-			changed = true
-		}
-		if tag["name"] == nil {
-			tag["name"] = "Pentest " + roleDisplayName(specialist.Name)
-			changed = true
-		}
-		if tag["color"] == nil {
-			tag["color"] = "error"
-			changed = true
-		}
-		if tag["subagent"] != true {
-			tag["subagent"] = true
-			changed = true
-		}
-		promptPath := filepath.Join(agentDir, "prompts", specialist.Name+".md")
-		if tag["systemPrompt"] != promptPath {
-			tag["systemPrompt"] = promptPath
-			changed = true
-		}
-	}
-	if !changed {
-		return nil
-	}
-	data, err := json.MarshalIndent(root, "", "  ")
-	if err != nil {
-		return err
-	}
-	data = append(data, '\n')
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	tmp := path + ".zoro.tmp"
-	if err := os.WriteFile(tmp, data, fileMode); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
 }

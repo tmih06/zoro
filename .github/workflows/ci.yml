@@ -100,13 +100,15 @@ jobs:
                      hydra john medusa ncrack patator wfuzz gobuster dirsearch nikto \
                      searchsploit enum4linux nxc enum4linux-ng smbmap jwt_tool paramspider \
                      wpscan masscan rustscan binwalk steghide exiftool foremost onesixtyone \
-                     arp-scan nbtscan proxychains4 tor socat tmux python3 git jq curl wget openssl tempmail keytool zoro-tool; do
+                     arp-scan nbtscan proxychains4 tor socat tmux python3 git jq curl wget openssl tempmail keytool zoro-tool zoro-install-assets; do
               command -v "$t" >/dev/null || { echo "MISSING: $t"; exit 1; }
             done
             echo "all tools present"
             test "$(command -v httpx)" = "/usr/local/bin/httpx"
             echo "httpx resolves to ProjectDiscovery build"
             zoro-tool scan --help | grep -q "recon-sweep"
+            zoro-tool report --help | grep -q "scan_dir"
+            zoro-install-assets --help | grep -q "asset-root"
             zoro-tool totp JBSWY3DPEHPK3PXP | grep -q "\"success\":true"
             sid=$(zoro-tool terminal spawn --command cat | python3 -c "import sys,json; print(json.load(sys.stdin)[\"session_id\"])")
             zoro-tool terminal send "$sid" ZORO_IMAGE_MARK >/dev/null

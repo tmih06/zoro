@@ -333,7 +333,14 @@ def main():
                        OMPIG_SLIM_CODING_AGENT_DIR=str(agent_dir),
                        PATH=helper_path + env.get("PATH", ""),
                        PI_OFFLINE="1", PI_TELEMETRY="0", PI_SKIP_VERSION_CHECK="1")
-            install = subprocess.run([str(zoro_bin), "--install-assets"], env=env, capture_output=True, text=True)
+            asset_script = pathlib.Path(__file__).with_name("agent_assets.py").resolve()
+            asset_root = pathlib.Path(__file__).resolve().parent.parent / "internal" / "prompt" / "assets"
+            if not asset_script.exists():
+                asset_script = pathlib.Path("/opt/zoro/agent-assets.py")
+                asset_root = pathlib.Path("/opt/zoro/assets")
+            install = subprocess.run(
+                [sys.executable, str(asset_script), "--asset-root", str(asset_root), "--agent-dir", str(agent_dir)],
+                env=env, capture_output=True, text=True)
             if install.returncode != 0:
                 raise RuntimeError("zoro asset installation failed: " + install.stderr[-1000:])
             proc = subprocess.Popen(

@@ -186,34 +186,6 @@ func sessionIDOf(ctx sdk.Context) string {
 	return id
 }
 
-// callerAgent derives a stable agent identity from a session file path.
-func callerAgent(file string) string {
-	if file == "" {
-		return "agent"
-	}
-	base := filepath.Base(strings.ReplaceAll(file, "\\", "/"))
-	return strings.TrimSuffix(base, ".jsonl")
-}
-
-// CallerAgentFromFile derives the agent identity from a session file path.
-func CallerAgentFromFile(file string) string { return callerAgent(file) }
-
-// CallerAgentForScope derives the provenance identity of a tool call. Child
-// sessions use their exact session ID: ompig-slim propagates it for copied
-// extension tools, while the transcript path is only needed to resolve the
-// owning scan. Root calls keep the established transcript-derived identity.
-func CallerAgentForScope(child bool, file, id string) string {
-	if child && id != "" {
-		return id
-	}
-	return callerAgent(file)
-}
-
-// CallerAgent derives a stable agent identity from the calling session.
-func CallerAgent(ctx sdk.Context) string {
-	return callerAgent(sessionFileOf(ctx))
-}
-
 // AgentDir resolves ompig-slim's agent directory (~/.pi/agent), honoring the
 // same coding-agent override environment variables as ompig-slim and then
 // PIG_HOME as the config-root override used for staging.
