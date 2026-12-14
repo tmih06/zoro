@@ -321,7 +321,7 @@ jobs:
           import json
           d = json.load(open("/tmp/validate.json"))
           assert d["valid"], d
-          assert len(d["tools"]) == 0, d["tools"]
+          assert len(d.get("tools", [])) == 0, d.get("tools")
           assert not d.get("commands"), d.get("commands")
           assert "resources_discover" in d["handlers"] and "session_start" not in d["handlers"], d["handlers"]
           print("zoro plugin valid in image: zero zoro tools, no commands/session-start")

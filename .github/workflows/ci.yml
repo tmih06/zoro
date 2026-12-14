@@ -83,7 +83,7 @@ jobs:
           import json
           d = json.load(open("/tmp/validate.json"))
           assert d["valid"], d
-          assert len(d["tools"]) == 0, d["tools"]
+          assert len(d.get("tools", [])) == 0, d.get("tools")
           assert not d.get("commands"), d.get("commands")
           assert "tool_call" in d["handlers"] and "before_agent_start" in d["handlers"] and "resources_discover" in d["handlers"], d["handlers"]
           assert "session_start" not in d["handlers"], d["handlers"]
