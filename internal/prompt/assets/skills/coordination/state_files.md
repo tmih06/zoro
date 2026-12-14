@@ -7,7 +7,7 @@ description: Scan-state JSON file layout and schemas — use native read/write/e
 
 The root prompt names this session workspace as `$SCAN_DIR`. The root agent MUST include `$SCAN_DIR` in every specialist prompt; specialists must use that exact directory and must not infer another scan.
 
-Use ompig-slim's native `read`, `write`, and `edit` for these files. Do not create zoro tools for ordinary state CRUD. Keep JSON valid and use ISO UTC timestamps like `2026-01-02T15:04:05.000Z`. Use unique lowercase IDs matching `[a-z0-9][a-z0-9_-]*` (candidate files are the exception: their class prefix is uppercase); include a short random or timestamp suffix when parallel agents may write the same bucket. Before editing an existing entry, read it first and preserve its `history`/revision data.
+Use ompig-slim's native `read`, `write`, and `edit` for these files. Keep JSON valid and use ISO UTC timestamps like `2026-01-02T15:04:05.000Z`. Use unique lowercase IDs matching `[a-z0-9][a-z0-9_-]*` (candidate files are the exception: their class prefix is uppercase); include a short random or timestamp suffix when parallel agents may write the same bucket. Before editing an existing entry, read it first and preserve its `history`/revision data.
 
 Zoro pre-creates these directories when the session workspace is created:
 

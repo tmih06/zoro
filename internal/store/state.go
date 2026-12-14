@@ -239,8 +239,7 @@ var scanStateBuckets = []string{
 }
 
 // EnsureScan returns the session's implicit scan workspace, creating it on
-// first use. The conversation is the scan lifecycle: there is no separate
-// start/finish tool or scan session boundary.
+// first use; the conversation owns the scan session boundary.
 func (s *Store) EnsureScan() (*ActiveScan, error) {
 	if scan := s.ActiveScan(); scan != nil {
 		return scan, nil

@@ -3,9 +3,8 @@ package zoro
 // Zoro — adversarial security-testing overlay for ompig-slim: a Go-native
 // PiG extension plugin.
 //
-// There is no slash command, mode switch, or scan lifecycle ceremony. The
-// container is the pentest harness, and loading the plugin simply adds a
-// compact authorized-testing section to ompig-slim's ordinary chat loop,
+// The container is the pentest harness. Loading the plugin adds a compact
+// authorized-testing section to ompig-slim's ordinary chat loop,
 // contributes the zoro skill/roles, maintains one implicit scan workspace per session,
 // and applies scope guardrails. Session shutdown refreshes final-report artifacts
 // and leaves the session scan resumable.

@@ -102,4 +102,4 @@ When all agents report completion:
 1. Collect and deduplicate findings across agents.
 2. Assess overall security posture.
 3. Reconcile coverage, threat-model amendments, and unfinished proof notes.
-4. Write or update `$SCAN_DIR/executive-summary.md` with prioritized recommendations using the native `write`/`edit` tools. Zoro automatically uses that file in the rolling `final-report.*`; there is no finish tool or closeout command.
+4. Write or update `$SCAN_DIR/executive-summary.md` with prioritized recommendations using the native `write`/`edit` tools. Zoro automatically uses that file in the rolling `final-report.*`.

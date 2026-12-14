@@ -37,8 +37,8 @@ func TestFilesystemAssetsRemainValid(t *testing.T) {
 			t.Fatal(err)
 		}
 		text := string(data)
-		if strings.Contains(text, "zoro_tools") || !strings.Contains(text, "zoro-tool terminal") || !strings.Contains(text, "no extension tools") {
-			t.Fatalf("%s lost native-role zero-tool guidance", entry.Name())
+		if strings.Contains(text, "zoro_tools") || !strings.Contains(text, "zoro-tool terminal") || !strings.Contains(text, "`zoro-tool` CLI commands") {
+			t.Fatalf("%s lost native-role CLI-helper guidance", entry.Name())
 		}
 	}
 	count := 0

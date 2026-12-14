@@ -417,7 +417,7 @@ def main():
                 ModelServer.failure = "pentest-recon native role child never reached the model; result=" + ModelServer.specialist_result
             elif actual_child_zoro or ModelServer.specialist_tools != expected_child_native or not ModelServer.specialist_has_skill:
                 ModelServer.failure = f"specialist loadout/skill mismatch: tools={sorted(ModelServer.specialist_tools)} zoro={sorted(actual_child_zoro)} skill={ModelServer.specialist_has_skill}"
-            elif "zoro-tool terminal" not in ModelServer.specialist_prompt or "zoro has no extension tools" not in ModelServer.specialist_prompt:
+            elif "zoro-tool terminal" not in ModelServer.specialist_prompt or "`zoro-tool` CLI commands" not in ModelServer.specialist_prompt:
                 ModelServer.failure = "pentest role system prompt was not applied"
             elif not ModelServer.failure and sorted(k for k, v in ModelServer.specialist_probe_state.items() if v is True) != ["one", "two"]:
                 ModelServer.failure = f"zoro-tool terminal probe incomplete: {ModelServer.specialist_probe_state}"
