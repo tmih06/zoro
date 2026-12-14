@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Container entrypoint: everything (ompig-slim, the zoro plugin, pentest
 # tools) already lives inside this container — just exec the harness. The
-# installed plugin activates pentest mode as soon as the session starts.
-#   zoro-entrypoint            -> ompig-slim TUI in pentest mode (default)
+# installed plugin adds the pentest overlay to the regular chat loop.
+#   zoro-entrypoint            -> ompig-slim TUI with the zoro plugin (default)
 #   zoro-entrypoint shell      -> interactive bash in the container
 #   zoro-entrypoint <args...>  -> ompig-slim <args...>
 set -euo pipefail
@@ -19,8 +19,8 @@ if [[ "${1:-}" == "shell" ]]; then
   shift
   exec bash "$@"
 fi
-# Agent runs load zoro explicitly so the plugin is the mode even when an old
-# zoro-home volume lacks the baked extension setting. ompig-slim management
+# Agent runs load zoro explicitly even when an old zoro-home volume lacks
+# the baked extension setting. ompig-slim management
 # subcommands do not accept --extension, so leave those invocations untouched.
 if [[ $# -eq 0 || "${1:0:1}" == "-" ]]; then
   exec ompig-slim --extension /opt/zoro/zoro "$@"

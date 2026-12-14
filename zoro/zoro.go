@@ -1,21 +1,17 @@
 package zoro
 
-// Zoro — adversarial security-testing mode for ompig-slim: a Go-native
+// Zoro — adversarial security-testing overlay for ompig-slim: a Go-native
 // PiG extension plugin.
 //
-// Loading the extension is the mode switch: there is no slash command or
-// separate activation step. The whole engagement runs inside one zoro
-// container image (ompig-slim + this plugin + the pentest toolchain baked
-// together), so bash/terminal execute directly where the agent already
-// lives. At session start a compact pentest section is added to ompig-slim's
-// prompt, the zoro skill bundle is exposed, the pentest-red theme is
-// applied, and the first prompt is captured as the scan target. Zoro tools
-// stay deferred behind codemode/tool_search. Session shutdown ends the
-// scan; finish_scan keeps the mode on for discussion.
+// There is no slash command, mode switch, or first-prompt capture. The
+// container is the pentest harness, and loading the plugin simply adds a
+// compact authorized-testing section to ompig-slim's ordinary chat loop,
+// contributes the zoro skill/roles, keeps zoro tools deferred behind
+// codemode/tool_search, and applies scan guardrails. Scan state is explicit:
+// the model calls start_scan when the operator names an authorized target.
+// Session shutdown closes any live scan and zoro-owned terminals.
 //
-// This file is the thin host adapter: activation state lives in mode.go;
-// this file performs host effects (theme, tools, status, notifications)
-// from mode snapshots.
+// This file is the thin host adapter around ompig-slim lifecycle events.
 
 import (
 	"encoding/json"
@@ -26,47 +22,16 @@ import (
 
 	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
 	"github.com/tmih06/zoro/internal/executor"
-	"github.com/tmih06/zoro/internal/mode"
-	"github.com/tmih06/zoro/internal/params"
 	"github.com/tmih06/zoro/internal/prompt"
-	"github.com/tmih06/zoro/internal/report"
 	"github.com/tmih06/zoro/internal/session"
-	"github.com/tmih06/zoro/internal/store"
 	"github.com/tmih06/zoro/internal/tools"
 )
-
-func zoroStatusText(total int64) string {
-	s := "◆ ZORO v" + report.Version
-	if total > 0 {
-		if total >= 1_000_000 {
-			s += fmt.Sprintf(" · Σ %.1fM", float64(total)/1_000_000)
-		} else {
-			s += fmt.Sprintf(" · Σ %dK", total/1000)
-		}
-	}
-	return s
-}
-
-type zoroExt struct {
-	mode *mode.Mode
-}
 
 // Extension is the factory ompig-slim loads (source form) or the standalone
 // binary runs (baked form).
 func Extension() *sdk.Extension {
-	z := &zoroExt{mode: mode.GlobalMode()}
 	e := sdk.New("zoro")
 	tools.Register(e, executor.Default())
-
-	e.OnSessionStart(func(ctx sdk.Context, _ map[string]any) (any, error) {
-		b := session.BindScope(ctx)
-		installAssets(b)
-		if b.Scope.Child {
-			return nil, nil
-		}
-		z.activate(ctx, b)
-		return nil, nil
-	})
 
 	e.OnEvent(sdk.EventResourcesDiscover, func(ctx sdk.Context, _ map[string]any) (any, error) {
 		installAssets(session.BindScope(ctx))
@@ -84,11 +49,11 @@ func Extension() *sdk.Extension {
 	})
 
 	e.OnEvent(sdk.EventBeforeAgentStart, func(ctx sdk.Context, data map[string]any) (any, error) {
-		return z.beforeAgentStart(ctx, data)
+		return beforeAgentStart(ctx, data)
 	})
 
 	e.OnEvent(sdk.EventToolCall, func(ctx sdk.Context, data map[string]any) (any, error) {
-		return z.toolCallGuard(ctx, data)
+		return toolCallGuard(ctx, data)
 	})
 
 	e.OnEvent(sdk.EventToolResult, func(ctx sdk.Context, data map[string]any) (any, error) {
@@ -98,89 +63,56 @@ func Extension() *sdk.Extension {
 
 	e.OnSessionShutdown(func(ctx sdk.Context, _ map[string]any) (any, error) {
 		b := session.BindScope(ctx)
-		snap, ok := z.mode.DeactivateByOwner(b.SessionID, b.Scope.ProjectRoot)
-		if !ok {
-			snap, ok = z.mode.DeactivateByScope(b.Scope)
+		if b.Scope.Child {
+			return nil, nil
 		}
-		if ok {
-			z.teardown(ctx, snap)
-		}
+		executor.Default().CloseTerminals(b.Scope.Store.StateRoot())
+		b.Scope.Store.EndScan()
 		return nil, nil
 	})
 
 	return e
 }
 
-// --- session lifecycle ---------------------------------------------------------
-
-func (z *zoroExt) activate(ctx sdk.Context, b session.BoundScope) {
-	installAssets(b)
-	if ok, _ := ctx.SetTheme("pentest-red"); !ok {
-		ctx.Notify("Theme 'pentest-red' not loaded (continuing without it).", "warning")
-	}
-	_ = ctx.SetSessionName("pentest")
-
-	preTools, err := ctx.GetActiveTools()
-	if err != nil {
-		preTools = nil
-	}
-	snap, already := z.mode.Activate(b, prompt.BuildSystemPrompt(prompt.PromptOptions{}), preTools)
-	ctx.SetActiveTools(z.mode.ActiveToolSet(snap.PreTools))
-	ctx.SetStatus("zoro_mode", zoroStatusText(0))
-	if !already {
-		ctx.Notify("Pentest mode on. Name the target and depth (quick / standard / deep) in your first message — the scan starts there.", "info")
-	}
-}
-
-// teardown performs host effects from the STORED activation snapshot (never
-// a re-resolved scope).
-func (z *zoroExt) teardown(ctx sdk.Context, snap mode.ActivationSnapshot) {
-	executor.Default().CloseTerminals(snap.Scope.Store.StateRoot())
-	if snap.PreTools != nil {
-		ctx.SetActiveTools(mode.WithoutZoroTools(snap.PreTools))
-	}
-	ctx.ClearStatus("zoro_mode")
-	snap.Scope.Store.EndScan()
-}
-
 // --- before_agent_start -------------------------------------------------------
 
-func (z *zoroExt) beforeAgentStart(ctx sdk.Context, data map[string]any) (any, error) {
+func beforeAgentStart(ctx sdk.Context, data map[string]any) (any, error) {
 	b := session.BindScope(ctx)
-	dec := z.mode.Prompt(b)
-	if !dec.Inject {
+	if b.Scope.Child {
 		return nil, nil
 	}
-	z.refreshStatus(ctx, b)
-	injectPromptOverlay(data, dec.Prompt)
-	if !dec.ClaimStart {
-		return nil, nil
+	ensureDiscoveryTools(ctx)
+	opts := prompt.PromptOptions{}
+	if active := b.Scope.Store.ActiveScan(); active != nil {
+		opts.Target = active.Target
+		opts.ScanMode = active.ScanMode
 	}
-	if prior := b.Scope.Store.ResumableScan(); prior != nil {
-		_ = ctx.SetSessionName("pentest: " + params.TruncateRunes(prior.Target, 60))
-		rel := prior.Dir
-		if r, err := filepath.Rel(b.Scope.ProjectRoot, prior.Dir); err == nil {
-			rel = r
-		}
-		return map[string]any{
-			"message": map[string]any{
-				"customType": "zoro_scan_resume",
-				"content":    fmt.Sprintf("[scan] Resuming interrupted scan %s of %q (started %s). Prior artifacts are in %s — read notes/, coverage/, reports/ and threat-models/ there before re-running work.", prior.ScanID, prior.Target, prior.StartedAt, rel),
-				"display":    true,
-			},
-		}, nil
-	}
-	target := strings.TrimSpace(fmt.Sprint(data["prompt"]))
-	if target == "" || target == "<nil>" {
-		target = "unspecified"
-	}
-	if _, err := b.Scope.Store.BeginScan(target, "conversation", true); err != nil {
-		z.mode.AbortScanStart(b.Scope)
-		ctx.Notify("Could not start scan state: "+err.Error(), "error")
-		return nil, nil
-	}
-	_ = ctx.SetSessionName("pentest: " + params.TruncateRunes(target, 60))
+	injectPromptOverlay(data, prompt.BuildSystemPrompt(opts))
 	return nil, nil
+}
+
+// ensureDiscoveryTools activates only ompig-slim's existing tool-discovery
+// primitives when they are configured inactive. Deferred zoro tools remain
+// undeclared and callable through codemode; tool_search can still opt a narrow
+// subset into direct declarations.
+func ensureDiscoveryTools(ctx sdk.Context) {
+	active, err := ctx.GetActiveTools()
+	if err != nil {
+		return
+	}
+	seen := make(map[string]bool, len(active))
+	for _, name := range active {
+		seen[name] = true
+	}
+	missing := make([]string, 0, 2)
+	for _, name := range []string{"codemode", "tool_search"} {
+		if !seen[name] {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
+		ctx.SetActiveTools(append(active, missing...))
+	}
 }
 
 // injectPromptOverlay edits ompig-slim's prompt inputs instead of replacing
@@ -204,27 +136,16 @@ func injectPromptOverlay(data map[string]any, layer string) {
 	options["skills"] = append(skills, entry)
 }
 
-func (z *zoroExt) refreshStatus(ctx sdk.Context, b session.BoundScope) {
-	main := store.MainSessionUsage(b.SessionFile)
-	sub := store.CollectSubagentMetrics(b.SessionFile)
-	total := main.EffectiveTokens + sub.SubagentUsage.EffectiveTokens
-	ctx.SetStatus("zoro_mode", zoroStatusText(total))
-}
-
 // --- tool_call guard ----------------------------------------------------------
 
-func blockReason(reason string) (any, error) {
-	return map[string]any{"block": true, "reason": reason}, nil
-}
-
-func (z *zoroExt) toolCallGuard(ctx sdk.Context, data map[string]any) (any, error) {
+func toolCallGuard(ctx sdk.Context, data map[string]any) (any, error) {
 	toolName, _ := data["toolName"].(string)
 	if toolName == "" {
 		return nil, nil
 	}
 	input, _ := data["input"].(map[string]any)
-	if blocked, reason := z.mode.Guard(session.BindScope(ctx), toolName, input); blocked {
-		return blockReason(reason)
+	if blocked, reason := guardToolCall(session.BindScope(ctx), toolName, input); blocked {
+		return map[string]any{"block": true, "reason": reason}, nil
 	}
 	return nil, nil
 }

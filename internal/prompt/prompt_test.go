@@ -6,12 +6,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tmih06/zoro/internal/mode"
+	"github.com/tmih06/zoro/internal/tools"
 )
 
 func TestPromptBuildAndSkills(t *testing.T) {
 	p := BuildSystemPrompt(PromptOptions{})
-	for _, want := range []string{"YOU ARE THE ROOT AGENT", "AUTHORIZED TARGETS:", "operator names the target", "deferred `zoro` tool namespace", "new_subagent", "role:\"@pentest-recon\"", "run_in_background:false", "zoro-pentest"} {
+	for _, want := range []string{"YOU ARE THE ROOT AGENT", "AUTHORIZED TARGETS:", "start_scan", "deferred `zoro` tool namespace", "new_subagent", "role:\"@pentest-recon\"", "run_in_background:false", "zoro-pentest"} {
 		if !strings.Contains(p, want) {
 			t.Errorf("prompt missing %q", want)
 		}
@@ -38,7 +38,7 @@ func TestSpecialistRolesSelectOnlyNeededZoroTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	zoroNames := map[string]bool{}
-	for _, name := range mode.ToolNames {
+	for _, name := range tools.ZoroToolNames {
 		zoroNames[name] = true
 	}
 	for _, entry := range entries {

@@ -283,7 +283,7 @@ func SkillPromptEntry(agentDir string) map[string]any {
 	}
 }
 
-// PromptOptions mirrors the scan metadata available before activation.
+// PromptOptions mirrors the scan metadata available to the prompt overlay.
 type PromptOptions struct {
 	Target       string
 	ScanMode     string
@@ -294,7 +294,7 @@ type PromptOptions struct {
 // BuildSystemPrompt renders only zoro's overlay section; ompig-slim owns the
 // base prompt, tool declarations, context files, and native skill catalog.
 func BuildSystemPrompt(opts PromptOptions) string {
-	targets := "- (the operator names the target(s) and depth in conversation — treat the first concrete target they give as authoritative)"
+	targets := "- (no scan is bound yet — when the operator names a target, call `start_scan` and treat that target list as authoritative)"
 	if strings.TrimSpace(opts.Target) != "" {
 		var lines []string
 		for _, t := range strings.Split(opts.Target, "\n") {

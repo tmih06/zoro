@@ -12,8 +12,8 @@
 #   ./run.sh shell            # bash shell inside the container instead
 #   ./run.sh <ompig-args...>  # passed through to ompig-slim in the container
 #
-# Inside the harness, the loaded zoro plugin is already pentest mode; your
-# first message names the target and starts the scan.
+# Inside the harness, the loaded zoro plugin adds the pentest overlay to
+# regular chat; name a target when you want the agent to call start_scan.
 #
 # Environment:
 #   ZORO_IMAGE     image tag (default: ghcr.io/tmih06/zoro:latest)

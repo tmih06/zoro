@@ -1,8 +1,8 @@
 # zoro
 
-Adversarial security-testing mode for [ompig-slim](https://github.com/tmih06/ompig-slim) — a Go-native PiG extension plugin, container-first.
+Adversarial security-testing overlay for [ompig-slim](https://github.com/tmih06/ompig-slim) — a Go-native PiG extension plugin, container-first.
 
-Loading zoro turns ompig-slim into an autonomous authorized-pentest harness **without replacing it** — there is no slash command or separate mode switch. Native ompig-slim tools stay available; zoro adds a compact prompt overlay, one on-demand methodology skill, native specialist roles, shared scan state, verification helpers, reporting gates, and safety guardrails.
+Loading zoro keeps ompig-slim's normal back-and-forth chat harness while adding an authorized-pentest overlay — there is no slash command, mode switch, or first-prompt capture. Native ompig-slim tools stay available; zoro adds a compact prompt overlay, one on-demand methodology skill, native specialist roles, explicit shared scan state, verification helpers, reporting gates, and safety guardrails.
 
 > **Authorized use only.** This plugin runs real offensive tooling (nmap, sqlmap, nuclei, hydra, …) against the target you name. Point it at systems you own or have written permission to test.
 
@@ -16,7 +16,7 @@ host                                  zoro:latest container
 ./run.sh  ──docker run -it──►  ompig-slim (pinned v0.3.3-beta.776, baked)
   mounts $PWD at /workspace      zoro plugin (Go, pre-installed)
   ~/.pi in zoro-home volume      pentest toolchain (nmap, nuclei, …)
-                                 first prompt → scan starts here
+                                 explicit start_scan binds shared state
 ```
 
 The image is baked with:
@@ -53,17 +53,15 @@ Your current directory is bind-mounted at `/workspace` — treat it as the read-
 
 If a newer image has been published to GHCR since you last pulled, `run.sh` compares digests at startup and asks before pulling it. Set `ZORO_NO_UPDATE_CHECK=1` to skip the check, or `./run.sh --build` to force a local build from this checkout.
 
-When ompig-slim opens, zoro is already pentest mode. Your first message names the target and depth and starts the scan:
+When ompig-slim opens, chat normally. Name the target and depth when you want testing to begin; the prompt tells the agent to call the deferred `start_scan` tool explicitly instead of treating an arbitrary first message as a scan:
 
 ```
 target.example, standard depth
 ```
 
-Scan depth selects the matching `scan_modes` reference: `quick`, `standard` (default), `deep`, or `diff` (white-box, scoped to a change).
+Scan depth selects the matching `scan_modes` reference: `quick`, `standard` (default), `deep`, or `diff` (white-box, scoped to a change). Each turn receives zoro's compact prompt section and the native `zoro-pentest` skill entry; no theme, session name, tool loadout, or scan lifecycle is forced. Session shutdown closes any live scan.
 
-At session start zoro adds its compact prompt section, exposes the `zoro-pentest` skill, activates `codemode`/`tool_search` if needed, switches to the `pentest-red` theme, shows a `◆ ZORO v<version>` status segment, and names the session `pentest: <target>`. The first prompt becomes the scan target; an interrupted scan resumes in place.
-
-## Deferred zoro tools (42)
+## Deferred zoro tools (43)
 
 These tools supply capabilities ompig-slim does not already have. They are intentionally **not** direct declarations; call them from `codemode` or load a small subset with `tool_search`.
 
@@ -80,6 +78,7 @@ These tools supply capabilities ompig-slim does not already have. They are inten
 | `record_artifact` / `list_artifacts` | Evidence ledger — credentials, tokens, object refs |
 | `record_attack_hop` / `get_attack_path` | Attack-path graph for chained exploits |
 | `update_plan` / `get_plan` | Shared scan task decomposition (scope-validated) |
+| `start_scan` | Explicitly bind the authorized target/depth and create shared scan state |
 | `scan` | Structured nmap/nuclei/recon-sweep wrapper with parsed output |
 | `fetch_url` | SSRF-guarded external-intel fetch; no redirects, injection-sanitized |
 | `terminal` | Persistent interactive shell for stateful tools |
@@ -88,7 +87,7 @@ These tools supply capabilities ompig-slim does not already have. They are inten
 | `verify_sqli` / `verify_ssti` / `verify_path_traversal` / `verify_timing` / `diff_probe` | Controlled exploit verification using baseline-vs-probe differentials |
 | `finish_scan` | Close the scan, write `final-report.json/.md/.sarif` |
 
-Removed duplicates/dead weight: `think`, `thought`, `load_skill`, `python`, and `login_and_save_session`. Native reasoning, skills, shell execution, and login-via-curl already cover those paths. `fetch_url` remains because ompig-slim's URL-capable `read` cannot enforce zoro's no-redirect SSRF policy; in pentest mode zoro blocks the `read` URL branch and routes URL content through this guarded tool instead.
+Removed duplicates/dead weight: `think`, `thought`, `load_skill`, `python`, `login_and_save_session`, the `/zoro` command, and the activation/mode lifecycle. Native reasoning, skills, shell execution, and login-via-curl already cover those paths. `fetch_url` remains because ompig-slim's URL-capable `read` cannot enforce zoro's no-redirect SSRF policy; zoro blocks the `read` URL branch and routes URL content through this guarded tool instead.
 
 ## Agents
 
@@ -152,7 +151,7 @@ scans/<scanId>/
 
 ## Guardrails
 
-Pentest mode blocks destructive shell commands, out-of-scope egress, and the unsafe native `read` URL branch. Unlike the old design, it does **not** block native ompig-slim file/search/edit/web tools generally; zoro is an overlay over the host harness, not a replacement for it.
+Zoro always blocks destructive shell commands and the unsafe native `read` URL branch; once `start_scan` binds a target, it also blocks out-of-scope egress. Unlike the old design, it does **not** block native ompig-slim file/search/edit/web tools generally; zoro is an overlay over the host harness, not a replacement for it.
 
 ## Layout
 
@@ -164,8 +163,7 @@ sandbox/                tools-apt.txt / tools-pip.txt / tempmail.py
 cmd/zoro/               standalone extension binary
 zoro/                   plugin assembly: Extension factory and host adapter
 internal/
-  mode/                 activation lifecycle module
-  tools/                42 deferred tool handlers over the dispatch seam
+  tools/                43 deferred tool handlers over the dispatch seam
   store/                .zoro store lifecycle + bound Scan handle
   report/               typed report module, validation, transitions, renderers, CVSS/CWE
   scope/                host-scope policy module
@@ -219,7 +217,7 @@ scripts/bump-ompig.sh v0.4.0 0.4.0-zoro.1
 - **No Docker routing layer.** Execution is direct; the container created by `run.sh` is the boundary.
 - **ompig-slim remains the tool owner.** Zoro customizes behavior through extension points rather than replacing the base prompt, native tools, native skill system, or ordinary shell/file/web workflows.
 - **State root `.zoro/`**, scratch `/tmp/zoro-scratch`, target mount `/workspace`.
-- **Theme restore on session shutdown is dropped** because the SDK exposes no current-theme getter.
+- **No mode lifecycle.** `start_scan` is the explicit scan-state boundary; session shutdown only closes live scan state and terminals.
 - **Metrics** come from parsing ompig-slim JSONL transcripts.
 - **`NormalizePath`** applies UUID/OID segment rules before the numeric rule.
 - **`BoundOutput`** keeps timeout/binary evidence rules.

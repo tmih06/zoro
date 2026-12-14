@@ -32,6 +32,7 @@ type Call interface {
 	SessionFile() string
 	RootStore() *store.Store
 	ScanStore() *store.Scan // nil when no scan is bound (gated handlers never see nil)
+	Child() bool
 	JSON(v any) string
 	OK(fields map[string]any) string
 	Fail(msg string) string
@@ -116,6 +117,7 @@ type hostCall struct {
 	sessionFile string
 	root        *store.Store
 	scan        *store.Scan
+	child       bool
 }
 
 func bindCall(ctx sdk.Context, params map[string]any) *hostCall {
@@ -130,6 +132,7 @@ func bindCall(ctx sdk.Context, params map[string]any) *hostCall {
 		sessionFile: b.SessionFile,
 		root:        b.Scope.Store,
 		scan:        bound,
+		child:       b.Scope.Child,
 	}
 }
 
@@ -153,6 +156,7 @@ func (c *hostCall) Caller() string          { return c.caller }
 func (c *hostCall) SessionFile() string     { return c.sessionFile }
 func (c *hostCall) RootStore() *store.Store { return c.root }
 func (c *hostCall) ScanStore() *store.Scan  { return c.scan }
+func (c *hostCall) Child() bool             { return c.child }
 func (c *hostCall) JSON(v any) string       { return jstr(v) }
 func (c *hostCall) Fail(msg string) string  { return errJSON(msg) }
 

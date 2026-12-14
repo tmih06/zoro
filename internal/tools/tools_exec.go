@@ -46,7 +46,7 @@ func sanitizeExternal(content string) string {
 func regFetchURL(reg registrar, ex executor.Executor) {
 	reg.Tool("fetch_url", "Fetch URL", `Fetch a web page or API response and return clean text/markdown — SSRF-guarded and prompt-injection-sanitized.
 
-Use this for external intel and documentation in pentest mode instead of the native read URL branch: NVD/MITRE/GHSA advisories, CVE write-ups, vendor docs, JSON APIs, exploit-db entries. Do NOT use it for active testing against the target (that's bash + curl/sqlmap/nuclei).
+Use this for external intel and documentation instead of the native read URL branch: NVD/MITRE/GHSA advisories, CVE write-ups, vendor docs, JSON APIs, exploit-db entries. Do NOT use it for active testing against the target (that's bash + curl/sqlmap/nuclei).
 
 Blocked: cloud metadata endpoints (169.254.169.254, metadata.google.internal), RFC1918/loopback addresses, and non-HTTP(S) schemes. Redirects are never followed because the Location may resolve to a private host.`,
 		objSchema(map[string]any{
@@ -109,7 +109,7 @@ Blocked: cloud metadata endpoints (169.254.169.254, metadata.google.internal), R
 func regFinishScan(reg registrar, ex executor.Executor) {
 	reg.ScanTool("finish_scan", "Finish Scan", `Close the scan and write the final report.
 
-Call only when testing is complete: every hypothesis resolved, coverage reconciled, findings filed. Assembles final-report.json plus a human-readable final-report.md in the scan directory from the reports, coverage ledger, and threat models, and marks the scan finished. Testing mode stays on afterward so the operator can keep discussing the findings — toggling it off ends the mode. Each filed report also carries a sibling .md next to its .json under reports/.
+Call only when testing is complete: every hypothesis resolved, coverage reconciled, findings filed. Assembles final-report.json plus a human-readable final-report.md in the scan directory from the reports, coverage ledger, and threat models, and marks the scan finished. The conversation can continue afterward for follow-up discussion. Each filed report also carries a sibling .md next to its .json under reports/.
 GATE: the call is REJECTED while any coverage entry is still needs_follow_up, or while a findings note carries concrete exploit proof (uid=, /etc/passwd, union select, OOB callback, …) that was never filed as a report. Resolve them first — or pass force=true to close with the gaps disclosed in the report.
 Before calling: list_reports to confirm what was filed, and list_coverage(outcome="needs_follow_up") to confirm nothing is still open.`,
 		objSchema(map[string]any{
@@ -701,7 +701,54 @@ func absInt(v int) int {
 	return v
 }
 
-// --- scan -----------------------------------------------------------------------
+// --- start_scan / scan ---------------------------------------------------------
+
+func regStartScan(reg registrar) {
+	reg.Tool("start_scan", "Start Scan", `Bind this conversation to an authorized pentest target and create the shared scan workspace.
+
+Call this only after the operator names the target and requested depth. A live scan unlocks the shared-state tools (notes, coverage, findings, signals, reports, plan) and enables target-scope egress checks. Ordinary chat does not need a scan.
+
+scan_mode selects the methodology depth: quick, standard, deep, or diff. If a scan is already active, pass force=true to close it and start over.`,
+		objSchema(map[string]any{
+			"target":    sProp("Authorized target host, URL, IP, repository path, or newline-separated target list."),
+			"scan_mode": enumProp("Testing depth.", "quick", "standard", "deep", "diff"),
+			"force":     boolProp("Close an existing live scan and start a new one."),
+		}, "target"),
+		func(c Call) string {
+			if c.Child() {
+				return c.Fail("start_scan is only available to the root agent session.")
+			}
+			target := strings.TrimSpace(c.Str("target"))
+			if target == "" {
+				return c.Fail("target is required")
+			}
+			scanMode := strings.TrimSpace(c.Str("scan_mode"))
+			if scanMode == "" {
+				scanMode = "standard"
+			}
+			if scanMode != "quick" && scanMode != "standard" && scanMode != "deep" && scanMode != "diff" {
+				return c.Fail("scan_mode must be one of quick, standard, deep, diff")
+			}
+			if existing := c.RootStore().ActiveScan(); existing != nil {
+				if !c.Bool("force") {
+					return c.JSON(map[string]any{
+						"success": false,
+						"error":   "A scan is already active; pass force=true to replace it.",
+						"scan_id": existing.ScanID, "target": existing.Target,
+					})
+				}
+				c.RootStore().EndScan()
+			}
+			scan, err := c.RootStore().BeginScan(target, scanMode, true)
+			if err != nil {
+				return c.Fail("Could not start scan state: " + err.Error())
+			}
+			return c.JSON(map[string]any{
+				"success": true, "scan_id": scan.ScanID, "target": scan.Target,
+				"scan_mode": scan.ScanMode, "dir": scan.Dir,
+			})
+		})
+}
 
 var nmapPortRe = regexp.MustCompile(`(?s)<port\s+protocol="([^"]+)"\s+portid="(\d+)"[^>]*>.*?<state\s+state="([^"]+)"[^>]*/>.*?<service\s+name="([^"]*)"(?:[^>]*?product="([^"]*)")?(?:[^>]*?version="([^"]*)")?[^>]*/>`)
 
@@ -941,4 +988,5 @@ func regExecTools(reg registrar, ex executor.Executor) {
 	regTerminal(reg, ex)
 	regVerifyTools(reg, ex)
 	regScan(reg, ex)
+	regStartScan(reg)
 }

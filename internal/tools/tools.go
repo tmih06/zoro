@@ -1,7 +1,7 @@
 package tools
 
 // Scan tools. Every zoro tool is deferred: callable through ompig-slim's
-// codemode/tool_search layer while pentest mode is on, but never declared
+// codemode/tool_search layer in the regular harness, but never declared
 // upfront to the model.
 
 import (
@@ -12,7 +12,6 @@ import (
 
 	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
 	"github.com/tmih06/zoro/internal/executor"
-	"github.com/tmih06/zoro/internal/mode"
 	"github.com/tmih06/zoro/internal/params"
 	"github.com/tmih06/zoro/internal/store"
 )
@@ -86,7 +85,25 @@ func registerAll(r registrar, ex executor.Executor) {
 }
 
 // ZoroToolNames lists every tool this extension registers, in registration order.
-var ZoroToolNames = mode.ToolNames
+var ZoroToolNames = []string{
+	"create_note", "list_notes", "get_note", "update_note", "delete_note",
+	"record_coverage", "update_coverage", "list_coverage",
+	"get_threat_model", "save_threat_model", "amend_threat_model",
+	"create_vulnerability_report", "create_dependency_report",
+	"update_vulnerability_report", "list_reports", "get_report", "disprove_report",
+	"record_artifact", "list_artifacts",
+	"record_attack_hop", "get_attack_path",
+	"update_plan", "get_plan",
+	"record_signal", "list_signals", "ack_signal",
+	"fetch_url", "finish_scan",
+	"terminal",
+	"verify_sqli", "verify_ssti", "verify_path_traversal", "verify_timing", "diff_probe",
+	"scan", "start_scan",
+	"record_candidate", "submit_verdict",
+	"record_degradation", "list_degradation",
+	"register_egress", "list_egress",
+	"totp",
+}
 
 // --- notes ------------------------------------------------------------------
 

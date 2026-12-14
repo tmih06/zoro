@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"github.com/tmih06/zoro/internal/store"
 	"reflect"
+	"strings"
 	"testing"
 
 	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
@@ -107,6 +108,37 @@ func TestHandlerViaHostCall(t *testing.T) {
 	totp := capReg.handlers["totp"]
 	if got := totp(&hostCall{params: map[string]any{"secret": "JBSWY3DPEHPK3PXP"}}); got == "" {
 		t.Fatal("totp returned empty")
+	}
+}
+
+func TestStartScanIsExplicitAndRootOnly(t *testing.T) {
+	st := store.NewStore(t.TempDir(), "k")
+	capReg := &handlerCapture{handlers: map[string]Handler{}, scanHandlers: map[string]ScanHandler{}}
+	registerAll(capReg, newScriptedExecutor())
+	start := capReg.handlers["start_scan"]
+	if start == nil {
+		t.Fatal("start_scan handler not captured")
+	}
+	out := start(&hostCall{params: map[string]any{"target": "example.com", "scan_mode": "quick"}, root: st})
+	var first map[string]any
+	if err := json.Unmarshal([]byte(out), &first); err != nil || first["success"] != true {
+		t.Fatalf("start_scan = %v (%s)", err, out)
+	}
+	if st.ActiveScan() == nil || st.ActiveScan().Target != "example.com" || st.ActiveScan().ScanMode != "quick" {
+		t.Fatalf("active scan = %+v", st.ActiveScan())
+	}
+	out = start(&hostCall{params: map[string]any{"target": "other.example"}, root: st, child: true})
+	if !strings.Contains(out, "root agent") {
+		t.Fatalf("child start_scan not rejected: %s", out)
+	}
+	out = start(&hostCall{params: map[string]any{"target": "other.example"}, root: st})
+	if !strings.Contains(out, "already active") {
+		t.Fatalf("second start_scan not gated: %s", out)
+	}
+	out = start(&hostCall{params: map[string]any{"target": "other.example", "force": true}, root: st})
+	var second map[string]any
+	if err := json.Unmarshal([]byte(out), &second); err != nil || second["success"] != true || second["scan_id"] == first["scan_id"] {
+		t.Fatalf("forced restart = %v (%s)", err, out)
 	}
 }
 
