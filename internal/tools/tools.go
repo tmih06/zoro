@@ -60,10 +60,6 @@ func numProp(desc string) map[string]any {
 	return map[string]any{"type": "number", "description": desc}
 }
 
-func boolProp(desc string) map[string]any {
-	return map[string]any{"type": "boolean", "description": desc}
-}
-
 // Register wires the deferred runtime/security tool set into the extension.
 func Register(e *sdk.Extension, ex executor.Executor) {
 	registerAll(extRegistrar{e: e}, ex)
@@ -72,27 +68,13 @@ func Register(e *sdk.Extension, ex executor.Executor) {
 // registerAll wires every tool through the registrar seam. The order is the
 // stable manifest order asserted by validation and smoke.
 func registerAll(r registrar, ex executor.Executor) {
-	regScan(r, ex)
 	regReportTools(r)
 	regTerminal(r, ex)
-	regFetchURL(r, ex)
-	regVerifyTools(r, ex)
-	regEgress(r)
-	regTOTP(r)
 }
 
 // ZoroToolNames lists every tool this extension registers, in registration order.
 var ZoroToolNames = []string{
-	"scan",
 	"create_vulnerability_report",
 	"create_dependency_report",
 	"terminal",
-	"fetch_url",
-	"verify_sqli",
-	"verify_ssti",
-	"verify_path_traversal",
-	"verify_timing",
-	"diff_probe",
-	"register_egress",
-	"totp",
 }

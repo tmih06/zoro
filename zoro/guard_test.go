@@ -27,8 +27,8 @@ func TestGuardTable(t *testing.T) {
 	if blocked, _ := guardToolCall(b, "write", nil); blocked {
 		t.Fatal("tool_call guard must not duplicate scan-state gating")
 	}
-	if blocked, reason := guardToolCall(b, "read", map[string]any{"path": "https://example.com/docs"}); !blocked || !strings.Contains(reason, "fetch_url") {
-		t.Fatalf("external read URL must route to fetch_url: %v %q", blocked, reason)
+	if blocked, reason := guardToolCall(b, "read", map[string]any{"path": "https://example.com/docs"}); !blocked || !strings.Contains(reason, "zoro-tool fetch") {
+		t.Fatalf("external read URL must route to zoro-tool fetch: %v %q", blocked, reason)
 	}
 	if blocked, reason := guardToolCall(b, "read", map[string]any{"path": "http://169.254.169.254/latest/meta-data"}); !blocked || !strings.Contains(reason, "metadata/internal") {
 		t.Fatalf("metadata read URL must be blocked: %v %q", blocked, reason)
@@ -39,6 +39,19 @@ func TestGuardTable(t *testing.T) {
 	if blocked, _ := guardToolCall(b, "bash", map[string]any{"command": "curl https://evil.com"}); blocked {
 		t.Fatal("egress rules do not apply until a scan is started")
 	}
+	if _, err := st.EnsureScan(); err != nil {
+		t.Fatal(err)
+	}
+	if blocked, _ := guardToolCall(b, "bash", map[string]any{"command": "zoro-tool scan nmap scan-first.example --top-ports 100"}); blocked {
+		t.Fatal("first structured scan should bind its target and pass")
+	}
+	if got := st.ActiveScan().Target; got != "scan-first.example" {
+		t.Fatalf("structured scan did not bind target: %q", got)
+	}
+	if blocked, _ := guardToolCall(b, "bash", map[string]any{"command": "zoro-tool scan nmap other.example"}); !blocked {
+		t.Fatal("later structured scan must obey the established target")
+	}
+	b, st = testBoundScope(t)
 	if _, err := st.BeginScan("example.com", "quick", true); err != nil {
 		t.Fatal(err)
 	}
@@ -47,6 +60,12 @@ func TestGuardTable(t *testing.T) {
 	}
 	if blocked, _ := guardToolCall(b, "bash", map[string]any{"command": "curl https://api.example.com"}); blocked {
 		t.Fatal("in-scope bash must pass")
+	}
+	if blocked, reason := guardToolCall(b, "bash", map[string]any{"command": "zoro-tool fetch https://docs.unrelated.example/page"}); blocked {
+		t.Fatalf("guarded external intel fetch must pass: %q", reason)
+	}
+	if blocked, _ := guardToolCall(b, "bash", map[string]any{"command": "zoro-tool fetch https://docs.unrelated.example/page; curl https://evil.com"}); !blocked {
+		t.Fatal("chained shell must not inherit the zoro-tool fetch exception")
 	}
 }
 

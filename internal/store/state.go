@@ -301,18 +301,6 @@ type CoverageEntry struct {
 	History   []CoverageHistoryEntry `json:"history"`
 }
 
-// --- artifacts --------------------------------------------------------------
-
-type Artifact struct {
-	ID        string `json:"id"`
-	Kind      string `json:"kind"` // credential | object_ref | session | token | key | other
-	Value     string `json:"value"`
-	Source    string `json:"source"`
-	Scope     string `json:"scope"`
-	Agent     string `json:"agent"`
-	CreatedAt string `json:"createdAt"`
-}
-
 // --- egress -----------------------------------------------------------------
 
 type EgressEndpoint struct {
@@ -323,96 +311,7 @@ type EgressEndpoint struct {
 	CreatedAt string `json:"createdAt"`
 }
 
-// --- attack path ------------------------------------------------------------
-
-type AttackHop struct {
-	ID        string `json:"id"`
-	From      string `json:"from"`
-	To        string `json:"to"`
-	Via       string `json:"via"`
-	Evidence  string `json:"evidence"`
-	Agent     string `json:"agent"`
-	CreatedAt string `json:"createdAt"`
-}
-
-// --- plan -------------------------------------------------------------------
-
-type PlanTask struct {
-	ID        string `json:"id"`
-	Content   string `json:"content"`
-	Status    string `json:"status"` // pending | in_progress | completed | blocked
-	Agent     string `json:"agent"`
-	CreatedAt string `json:"createdAt"`
-	UpdatedAt string `json:"updatedAt"`
-}
-
-// --- witness schemas + candidates + verdicts --------------------------------
-
-var WitnessSchemas = map[string][]string{
-	"INJECTION": {"slot_type", "sanitization_observed", "concat_occurrences", "witness_payload", "mismatch_reason"},
-	"XSS":       {"render_context", "encoding_observed", "witness_payload"},
-	"AUTH":      {"source_endpoint", "vulnerable_code_location", "missing_defense", "exploitation_hypothesis", "suggested_exploit_technique"},
-	"AUTHZ":     {"role_context", "guard_evidence", "side_effect", "minimal_witness"},
-	"SSRF":      {"target_url", "callback_received", "redirect_chain", "server_side_proof"},
-	"MISC":      {"observed_behavior", "expected_behavior", "impact"},
-}
-
-func ValidateWitness(cls string, witness map[string]any) (bool, []string) {
-	required := WitnessSchemas[cls]
-	if required == nil {
-		required = WitnessSchemas["MISC"]
-	}
-	var missing []string
-	for _, f := range required {
-		v, ok := witness[f]
-		if !ok || v == nil || strings.TrimSpace(fmt.Sprint(v)) == "" {
-			missing = append(missing, f)
-		}
-	}
-	return len(missing) == 0, missing
-}
-
-type Candidate struct {
-	ID           string         `json:"id"`
-	Class        string         `json:"class"`
-	Status       string         `json:"status"` // pending | exploited | blocked | false_positive
-	Witness      map[string]any `json:"witness"`
-	EvidenceRefs []string       `json:"evidence_refs"`
-	CreatedBy    string         `json:"created_by"`
-	CreatedAt    string         `json:"createdAt"`
-	UpdatedAt    string         `json:"updatedAt"`
-}
-
-type Verdict struct {
-	ID              string `json:"id"`
-	CandidateID     string `json:"candidate_id"`
-	Verdict         string `json:"verdict"` // confirmed | rejected | inconclusive
-	PoeLevel        int    `json:"poe_level"`
-	BaselineControl string `json:"baseline_control"`
-	WhatWeTried     string `json:"what_we_tried"`
-	Agent           string `json:"agent"`
-	CreatedAt       string `json:"createdAt"`
-}
-
-// --- signals ----------------------------------------------------------------
-
-type Signal struct {
-	ID              string `json:"id"`
-	Kind            string `json:"kind"`
-	Detail          string `json:"detail"`
-	SuggestedAction string `json:"suggested_action"`
-	Acked           bool   `json:"acked"`
-	Agent           string `json:"agent"`
-	CreatedAt       string `json:"createdAt"`
-}
-
 // --- degradation ------------------------------------------------------------
-
-var DegradationReasons = []string{
-	"agent_timeout", "tool_error", "endpoint_unreachable", "auth_failed",
-	"rate_limited", "scope_excluded", "sast_failed", "reconciliation_failed",
-	"report_omitted",
-}
 
 type Degradation struct {
 	ID        string `json:"id"`
@@ -420,38 +319,6 @@ type Degradation struct {
 	Detail    string `json:"detail"`
 	Agent     string `json:"agent"`
 	CreatedAt string `json:"createdAt"`
-}
-
-// --- threat model -----------------------------------------------------------
-
-type ThreatAmendment struct {
-	Agent string `json:"agent"`
-	At    string `json:"at"`
-	Text  string `json:"text"`
-}
-
-type ThreatModel struct {
-	Target     string            `json:"target"`
-	Model      string            `json:"model"`
-	Agent      string            `json:"agent"`
-	UpdatedAt  string            `json:"updatedAt"`
-	Amendments []ThreatAmendment `json:"amendments"`
-}
-
-var slugNonAlnumRe = regexp.MustCompile(`[^a-z0-9]+`)
-var slugSchemeRe = regexp.MustCompile(`^[a-z]+://`)
-
-func ThreatSlug(target string) string {
-	slug := strings.ToLower(slugSchemeRe.ReplaceAllString(strings.TrimSpace(target), ""))
-	slug = slugNonAlnumRe.ReplaceAllString(slug, "-")
-	slug = strings.Trim(slug, "-")
-	if len(slug) > 80 {
-		slug = slug[:80]
-	}
-	if slug == "" {
-		slug = "target"
-	}
-	return slug
 }
 
 // --- reports ----------------------------------------------------------------

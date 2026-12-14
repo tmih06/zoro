@@ -344,8 +344,11 @@ RUN ln -sf /opt/zoro-jre/bin/java /usr/local/bin/java \
 RUN groupadd -r agent && useradd -m -g agent -d /home/agent agent
 COPY --from=ompig-fetch /out/ompig-slim /usr/local/bin/ompig-slim
 COPY --from=zoro-build /out/zoro /opt/zoro/zoro
+COPY scripts/zoro_runtime.py /opt/zoro/zoro-runtime.py
 COPY docker/zoro-entrypoint.sh /usr/local/bin/zoro-entrypoint
 RUN chmod 755 /usr/local/bin/zoro-entrypoint /opt/zoro/zoro /usr/local/bin/ompig-slim \
+    && printf '#!/bin/sh\nexec /opt/venv/bin/python3 /opt/zoro/zoro-runtime.py "$@"\n' > /usr/local/bin/zoro-tool \
+    && chmod 755 /usr/local/bin/zoro-tool \
     && mkdir -p /workspace /tmp/zoro-scratch \
     && HOME=/home/agent /opt/zoro/zoro --install-assets \
     && HOME=/home/agent ompig-slim install /opt/zoro/zoro \

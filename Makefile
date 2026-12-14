@@ -6,7 +6,7 @@
 # the test/build targets add a `replace` to the staged SDK and remove it
 # afterwards (via scripts/with-sdk.sh).
 #
-#   make test      unit tests (go vet + go test)
+#   make test      unit tests (go vet + go test) + zoro-tool CLI integration tests
 #   make build     build the standalone extension binary -> bin/zoro
 #   make validate  ompig-slim install --validate-only on source + binary
 #                  (needs OMPIG_SLIM_BIN or ./bin/ompig-slim)
@@ -25,6 +25,7 @@ export GOFLAGS := -mod=mod
 
 test:
 	bash scripts/with-sdk.sh $(GO) test ./...
+	python3 scripts/test_zoro_runtime.py
 
 vet:
 	bash scripts/with-sdk.sh $(GO) vet ./...

@@ -2,3 +2,6 @@ bin/
 .zoro/
 *.zoro-bak
 *.orig
+
+__pycache__/
+*.pyc

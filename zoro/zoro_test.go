@@ -48,7 +48,7 @@ func TestInstallAssetsConfiguresNativeRolesWithoutClobberingSettings(t *testing.
 		t.Fatal(err)
 	}
 	text := string(rolePrompt)
-	if strings.HasPrefix(text, "---") || !strings.Contains(text, "reconnaissance specialist") || !strings.Contains(text, "Role-scoped zoro tools: `fetch_url`") || !strings.Contains(text, "Call them through `codemode`") {
+	if strings.HasPrefix(text, "---") || !strings.Contains(text, "reconnaissance specialist") || !strings.Contains(text, "Role-scoped zoro tools: `terminal`") || !strings.Contains(text, "Call them through `codemode`") {
 		t.Fatalf("bad native role prompt: %.240q", text)
 	}
 
@@ -129,7 +129,7 @@ func TestRefreshesFinalReportOnlyAfterMutations(t *testing.T) {
 			t.Fatalf("%s should refresh final report", name)
 		}
 	}
-	for _, name := range []string{"read", "grep", "web_search", "fetch_url"} {
+	for _, name := range []string{"read", "grep", "web_search", "new_subagent"} {
 		if refreshesFinalReport(name) {
 			t.Fatalf("%s should not refresh final report", name)
 		}

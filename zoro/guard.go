@@ -20,7 +20,7 @@ func guardToolCall(b session.BoundScope, toolName string, input map[string]any) 
 			if scope.BlockedFetchURL(path) {
 				return true, "Blocked: URL resolves to a restricted metadata/internal address."
 			}
-			return true, "Zoro blocks the native read URL branch because it is not SSRF-guarded. Use deferred fetch_url for external documentation/intel, bash+curl for target requests, and read for local files/directories."
+			return true, "Zoro blocks the native read URL branch because it is not SSRF-guarded. Use `zoro-tool fetch` for external documentation/intel, bash+curl for target requests, and read for local files/directories."
 		}
 	}
 	if toolName != "bash" {
@@ -31,11 +31,99 @@ func guardToolCall(b session.BoundScope, toolName string, input map[string]any) 
 		return true, "Blocked by scan safety guardrail: " + reason
 	}
 	if bound, err := b.Scope.Store.BoundScan(); err == nil {
-		if violations := bound.Scope().CommandViolations(cmd); len(violations) > 0 {
-			return true, fmt.Sprintf("Bash command references out-of-scope host(s): %s. Scope is the scan target(s) plus register_egress-declared infrastructure — declare the endpoint with register_egress if it is legitimate infra.", strings.Join(violations, ", "))
+		if bound.Record() != nil && strings.TrimSpace(bound.Record().Target) == "" {
+			if target := zoroScanTarget(cmd); target != "" {
+				_ = b.Scope.Store.SetScanTargetIfEmpty(target)
+				if updated, err := b.Scope.Store.BoundScan(); err == nil {
+					bound = updated
+				}
+			}
+		}
+		if scanTarget := zoroScanTarget(cmd); scanTarget != "" && !bound.Scope().Permits(scanTarget) {
+			return true, fmt.Sprintf("scan target is outside this session's authorized scope (%s); use the authorized target or start a new session for a different target", bound.Record().Target)
+		}
+		if !zoroFetchCommand(cmd) {
+			if violations := bound.Scope().CommandViolations(cmd); len(violations) > 0 {
+				return true, fmt.Sprintf("Bash command references out-of-scope host(s): %s. Scope is the scan target(s) plus public egress infrastructure declared in scan egress JSON.", strings.Join(violations, ", "))
+			}
 		}
 	}
 	return false, ""
+}
+
+// zoroScanTarget preserves the removed scan tool's scope boundary: the first
+// structured scan target becomes this session's target when target inference
+// has not already done so. The CLI grammar is `zoro-tool scan MODE TARGET`.
+func zoroScanTarget(cmd string) string {
+	tokens, safe := simpleShellTokens(cmd)
+	if !safe || len(tokens) < 4 || tokens[0] != "zoro-tool" || tokens[1] != "scan" {
+		return ""
+	}
+	switch tokens[2] {
+	case "nmap", "nuclei", "recon-sweep":
+	default:
+		return ""
+	}
+	if strings.HasPrefix(tokens[3], "-") {
+		return ""
+	}
+	return scope.NormalizeHost(tokens[3])
+}
+
+// zoroFetchCommand recognizes one quoted `zoro-tool fetch URL` invocation.
+// That helper is SSRF-guarded itself and intentionally allowed to retrieve
+// out-of-scope documentation; chained shell commands still go through the
+// normal scope check.
+func zoroFetchCommand(cmd string) bool {
+	tokens, safe := simpleShellTokens(cmd)
+	return safe && len(tokens) >= 3 && tokens[0] == "zoro-tool" && tokens[1] == "fetch"
+}
+
+func simpleShellTokens(cmd string) ([]string, bool) {
+	var out []string
+	var tok strings.Builder
+	var quote rune
+	escaped := false
+	flush := func() {
+		if tok.Len() > 0 {
+			out = append(out, tok.String())
+			tok.Reset()
+		}
+	}
+	for _, r := range cmd {
+		if escaped {
+			tok.WriteRune(r)
+			escaped = false
+			continue
+		}
+		if r == '\\' && quote != '\'' {
+			escaped = true
+			continue
+		}
+		if quote != 0 {
+			if r == quote {
+				quote = 0
+				continue
+			}
+			tok.WriteRune(r)
+			continue
+		}
+		switch r {
+		case '\'', '"':
+			quote = r
+		case ' ', '\t', '\n', '\r':
+			flush()
+		case ';', '&', '|', '<', '>', '(', ')', '`', '$':
+			return nil, false
+		default:
+			tok.WriteRune(r)
+		}
+	}
+	if escaped || quote != 0 {
+		return nil, false
+	}
+	flush()
+	return out, true
 }
 
 var dangerousCommands = []struct {

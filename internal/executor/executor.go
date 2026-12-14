@@ -1,60 +1,29 @@
 package executor
 
-// Command execution inside the zoro container: bounded runs, curl fetch,
-// and persistent terminals. There is no docker hop — the harness and the
-// pentest tools already share this container, so commands run directly
-// with timeouts, process-group cleanup, and output bounding.
+// Persistent interactive terminals inside the zoro container. Scan/fetch
+// helpers are plain zoro-tool CLI commands now; the extension keeps this
+// runtime seam only because bash cannot preserve interactive process state.
 
 import (
-	"bytes"
-	"context"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/tmih06/zoro/internal/params"
 	"io"
 	"os"
 	"os/exec"
-	"strings"
 	"sync"
 	"syscall"
-	"time"
+
+	"github.com/tmih06/zoro/internal/params"
 )
 
-const maxOutputBytes = 200 * 1024
-
-// Executor is the execution seam: bounded runs, HTTP fetch, and persistent
-// terminals behind one small interface. Two adapters satisfy it — the real
-// (process/curl) adapter used in production and a scripted adapter in tests.
+// Executor owns persistent terminal sessions.
 type Executor interface {
-	Run(ctx context.Context, req RunRequest) RunResult
-	Fetch(ctx context.Context, req FetchRequest) (FetchResult, error)
 	SpawnTerminal(owner, command string) (TerminalInfo, error)
 	SendTerminal(owner, id, input string) error
 	ReadTerminal(owner, id string) (string, error)
 	KillTerminal(owner, id string) error
 	ListTerminals(owner string) []TerminalInfo
 	CloseTerminals(owner string)
-}
-
-// RunRequest is one bounded command execution request.
-type RunRequest struct {
-	Argv     []string
-	TimeoutS int    // <=0 => 300
-	Cwd      string // "" => inherit
-	Env      []string
-}
-
-// FetchRequest is one HTTP fetch request. The real adapter derives a
-// TimeoutS+10s deadline; MaxBytes caps the returned body (SizeDownload
-// stays the full reported figure).
-type FetchRequest struct {
-	URL             string
-	TimeoutS        int
-	MaxBytes        int
-	FollowRedirects bool
-	Headers         []string
 }
 
 // TerminalInfo is a snapshot of one terminal session.
@@ -69,248 +38,6 @@ var (
 	ErrTerminalNotFound = errors.New("terminal not found")
 	ErrTerminalLimit    = errors.New("terminal limit reached")
 )
-
-// BinarySaver persists binary output and returns its saved path ("" = not saved).
-type BinarySaver func(raw []byte) string
-
-// tailCapString keeps the last maxOutputBytes of s (shared by adapters).
-func TailCap(s string) string {
-	if len(s) > maxOutputBytes {
-		return s[len(s)-maxOutputBytes:]
-	}
-	return s
-}
-
-// RunResult is one bounded command execution.
-type RunResult struct {
-	Code     int
-	Output   string
-	TimedOut bool
-}
-
-// Run executes argv directly (we are inside the container), killing the
-// whole process group on timeout/cancel and tail-capping output.
-func (realExecutor) Run(ctx context.Context, req RunRequest) RunResult {
-	argv := req.Argv
-	timeoutS := req.TimeoutS
-	cwd := req.Cwd
-	env := req.Env
-	if len(argv) == 0 {
-		return RunResult{Code: 1, Output: "empty argv"}
-	}
-	if timeoutS <= 0 {
-		timeoutS = 300
-	}
-	runCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutS)*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(runCtx, argv[0], argv[1:]...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if cwd != "" {
-		cmd.Dir = cwd
-	}
-	if env != nil {
-		cmd.Env = append(os.Environ(), env...)
-	}
-	var buf bytes.Buffer
-	var mu sync.Mutex
-	write := func(p []byte) {
-		mu.Lock()
-		buf.Write(p)
-		if buf.Len() > maxOutputBytes {
-			b := buf.Bytes()
-			buf.Reset()
-			buf.Write(b[len(b)-maxOutputBytes:])
-		}
-		mu.Unlock()
-	}
-	cmd.Stdout = writerFunc(write)
-	cmd.Stderr = writerFunc(write)
-	err := cmd.Start()
-	if err != nil {
-		return RunResult{Code: 1, Output: err.Error()}
-	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	var waitErr error
-	select {
-	case waitErr = <-done:
-	case <-runCtx.Done():
-		killGroup(cmd.Process)
-		waitErr = <-done
-	}
-	mu.Lock()
-	out := buf.String()
-	mu.Unlock()
-	code := 0
-	if waitErr != nil {
-		if ee, ok := waitErr.(*exec.ExitError); ok {
-			code = ee.ExitCode()
-		} else {
-			code = 1
-		}
-	}
-	timedOut := runCtx.Err() == context.DeadlineExceeded
-	return RunResult{Code: code, Output: out, TimedOut: timedOut}
-}
-
-type writerFunc func([]byte)
-
-func (f writerFunc) Write(p []byte) (int, error) { f(p); return len(p), nil }
-
-func killGroup(p *os.Process) {
-	if p == nil {
-		return
-	}
-	pgid, err := syscall.Getpgid(p.Pid)
-	if err == nil {
-		_ = syscall.Kill(-pgid, syscall.SIGTERM)
-		time.AfterFunc(2*time.Second, func() { _ = syscall.Kill(-pgid, syscall.SIGKILL) })
-		return
-	}
-	_ = p.Signal(syscall.SIGTERM)
-}
-
-// --- output bounding (boundOutput port, text path + binary preview) ---------
-
-func isBinaryText(s string) bool {
-	for _, r := range s {
-		if r == 0 {
-			return true
-		}
-	}
-	return false
-}
-
-// BoundOutput applies the timeout suffix and binary preview rules.
-// save may be nil (no raw-output saving then); it persists binary output.
-func BoundOutput(raw string, timedOut bool, timeoutS int, save BinarySaver) (string, string) {
-	suffix := ""
-	if timedOut {
-		suffix = fmt.Sprintf("\n\n[command timed out after %ds — partial output shown]", timeoutS)
-	}
-	if isBinaryText(raw) {
-		savedTo := ""
-		if save != nil {
-			savedTo = save([]byte(raw))
-		}
-		preview := raw
-		if len(preview) > 2048 {
-			preview = preview[:2048]
-		}
-		text := fmt.Sprintf("[BINARY OUTPUT — %d bytes%s]\n%s%s", len(raw),
-			ternary(savedTo != "", ", saved to "+savedTo, ""), hex.Dump([]byte(preview)), suffix)
-		return text, savedTo
-	}
-	return sanitizeOutput(raw) + suffix, ""
-}
-
-func ternary(cond bool, a, b string) string {
-	if cond {
-		return a
-	}
-	return b
-}
-
-// sanitizeOutput strips ANSI escapes (TS sanitizeOutput keeps framing simple).
-func sanitizeOutput(s string) string {
-	return stripANSI(s)
-}
-
-func stripANSI(s string) string {
-	var b strings.Builder
-	for i := 0; i < len(s); {
-		if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '[' {
-			j := i + 2
-			for j < len(s) && !(s[j] >= '@' && s[j] <= '~') {
-				j++
-			}
-			i = j + 1
-			continue
-		}
-		b.WriteByte(s[i])
-		i++
-	}
-	return b.String()
-}
-
-// --- curl fetch (sandboxFetch port, direct exec) ----------------------------
-
-type FetchResult struct {
-	Status       int
-	FinalURL     string
-	ContentType  string
-	SizeDownload int64
-	TimeMs       int64
-	Body         string
-}
-
-type curlMeta struct {
-	ResponseCode int     `json:"response_code"`
-	HTTPCode     int     `json:"http_code"`
-	URL          string  `json:"url_effective"`
-	ContentType  string  `json:"content_type"`
-	SizeDownload float64 `json:"size_download"`
-	TimeTotal    float64 `json:"time_total"`
-}
-
-// Fetch fetches req.URL with curl. Redirects are followed only when
-// req.FollowRedirects is true (verify_* pairs follow).
-func (realExecutor) Fetch(ctx context.Context, req FetchRequest) (FetchResult, error) {
-	url := req.URL
-	timeoutS := req.TimeoutS
-	maxBytes := req.MaxBytes
-	followRedirects := req.FollowRedirects
-	headers := req.Headers
-	tmp, err := os.CreateTemp("", "zoro-fetch-*")
-	if err != nil {
-		return FetchResult{}, err
-	}
-	defer os.Remove(tmp.Name())
-	tmp.Close()
-	args := []string{"curl", "-sS"}
-	if followRedirects {
-		args = append(args, "-L", "--max-redirs", "5")
-	}
-	args = append(args, "--max-time", fmt.Sprintf("%d", timeoutS), "-o", tmp.Name(), "-w", "%{json}")
-	for _, h := range headers {
-		args = append(args, "-H", h)
-	}
-	args = append(args, url)
-	var stdout, stderr bytes.Buffer
-	runCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutS+10)*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(runCtx, args[0], args[1:]...)
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			msg = err.Error()
-		}
-		return FetchResult{}, fmt.Errorf("%s", msg)
-	}
-	var meta curlMeta
-	_ = json.Unmarshal(stdout.Bytes(), &meta)
-	status := meta.ResponseCode
-	if status == 0 {
-		status = meta.HTTPCode
-	}
-	bodyFile, err := os.Open(tmp.Name())
-	var bodyBytes []byte
-	if err == nil {
-		bodyBytes, _ = io.ReadAll(io.LimitReader(bodyFile, int64(maxBytes)))
-		bodyFile.Close()
-	}
-	final := meta.URL
-	if final == "" {
-		final = url
-	}
-	return FetchResult{
-		Status: status, FinalURL: final, ContentType: meta.ContentType,
-		SizeDownload: int64(meta.SizeDownload), TimeMs: int64(meta.TimeTotal * 1000),
-		Body: string(bodyBytes),
-	}, nil
-}
 
 // --- persistent terminals ---------------------------------------------------
 

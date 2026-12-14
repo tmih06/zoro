@@ -1,10 +1,10 @@
 package tools
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
@@ -40,7 +40,6 @@ func TestRegistrationGolden(t *testing.T) {
 	}
 	wantGated := map[string]bool{
 		"create_vulnerability_report": true, "create_dependency_report": true,
-		"register_egress": true,
 	}
 	gotGated := map[string]bool{}
 	for name, g := range r.gated {
@@ -51,25 +50,9 @@ func TestRegistrationGolden(t *testing.T) {
 	if !reflect.DeepEqual(gotGated, wantGated) {
 		t.Fatalf("gated set mismatch:\n got %v\nwant %v", gotGated, wantGated)
 	}
-	// Spot-check schemas byte-shape: required fields survive registration.
-	for tool, wantReq := range map[string][]string{
-		"register_egress": {"hosts", "purpose"},
-	} {
-		schema := r.schemas[tool]
-		reqRaw := schema["required"]
-		var req []string
-		if arr, ok := reqRaw.([]any); ok {
-			for _, v := range arr {
-				req = append(req, v.(string))
-			}
-		} else if arr, ok := reqRaw.([]string); ok {
-			req = arr
-		}
-		if !reflect.DeepEqual(req, wantReq) {
-			t.Errorf("%s required = %v, want %v", tool, req, wantReq)
-		}
-		if r.descs[tool] == "" {
-			t.Errorf("%s description empty", tool)
+	for _, tool := range ZoroToolNames {
+		if schema := r.schemas[tool]; schema == nil || r.descs[tool] == "" {
+			t.Errorf("%s missing schema/description", tool)
 		}
 	}
 }
@@ -79,25 +62,13 @@ func TestHandlerViaHostCall(t *testing.T) {
 	capReg := &handlerCapture{handlers: map[string]Handler{}, scanHandlers: map[string]ScanHandler{}}
 	registerAll(capReg, newScriptedExecutor())
 
-	register := capReg.scanHandlers["register_egress"]
-	if register == nil {
-		t.Fatal("register_egress scan handler not captured")
+	create := capReg.scanHandlers["create_vulnerability_report"]
+	if create == nil {
+		t.Fatal("create_vulnerability_report scan handler not captured")
 	}
-	out := register(&hostCall{params: map[string]any{"hosts": []any{"1.1.1.1"}, "purpose": "test egress"}, caller: "tester"}, bound)
-	var m map[string]any
-	if err := json.Unmarshal([]byte(out), &m); err != nil {
-		t.Fatalf("register_egress output: %v (%s)", err, out)
-	}
-	if m["success"] != true {
-		t.Fatalf("register_egress = %v", m)
-	}
-	if egress := bound.ListEgress(); len(egress) != 1 || egress[0].Agent != "tester" {
-		t.Fatalf("egress = %+v", egress)
-	}
-	// Non-gated handler through the same capture.
-	totp := capReg.handlers["totp"]
-	if got := totp(&hostCall{params: map[string]any{"secret": "JBSWY3DPEHPK3PXP"}}); got == "" {
-		t.Fatal("totp returned empty")
+	out := create(&hostCall{params: map[string]any{}, caller: "tester"}, bound)
+	if !strings.Contains(out, "missing required") && !strings.Contains(out, "required") {
+		t.Fatalf("empty vulnerability report should be validation failure: %s", out)
 	}
 }
 
@@ -176,7 +147,7 @@ func loadoutFor(names ...string) sdk.ToolLoadout {
 }
 
 func TestHideMassActivatedZoroRequiresMassActivationAndCodemode(t *testing.T) {
-	narrow := append([]string{"codemode"}, ZoroToolNames[:3]...)
+	narrow := append([]string{"codemode"}, ZoroToolNames[:1]...)
 	if got := hideMassActivatedZoro(loadoutFor(narrow...)); got != nil {
 		t.Fatalf("narrow loadout hidden: %#v", got)
 	}

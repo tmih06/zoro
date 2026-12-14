@@ -273,7 +273,7 @@ func captureToolResult(ctx sdk.Context, data map[string]any) {
 func refreshesFinalReport(toolName string) bool {
 	switch toolName {
 	case "write", "edit", "multi_edit", "bash", "terminal", "codemode",
-		"create_vulnerability_report", "create_dependency_report", "register_egress":
+		"create_vulnerability_report", "create_dependency_report":
 		return true
 	}
 	return false

@@ -7,7 +7,7 @@ Flow: the regular chat loop receives zoro's compact overlay and native
 loadout. Loading the plugin implicitly creates one scan workspace, target
 inference binds target.example to that session, bash runs `id`, the egress
 guard blocks a metadata-IP curl, codemode reaches deferred runtime/reporting
-tools, native writes create scan-state files, specialists fan out in parallel,
+tools, `zoro-tool` runs as a native CLI helper, native writes create scan-state files, specialists fan out in parallel,
 native mutation hooks refresh final-report artifacts automatically, and a second ordinary turn remains stable.
 """
 import http.server
@@ -80,7 +80,7 @@ class ModelServer(http.server.BaseHTTPRequestHandler):
             if probe_state is None:
                 with type(self).lock:
                     type(self).specialist_probe_state[branch] = "started"
-                delta, reason = self.codemode("const r=await tools.totp({secret:'JBSWY3DPEHPK3PXP'});const v=typeof r==='string'?JSON.parse(r):r;return v.success===true?'ZORO_HIDDEN_CALL_OK':'ZORO_HIDDEN_CALL_FAIL:'+r;")
+                delta, reason = self.codemode("const r=await tools.terminal({action:'list'});const v=typeof r==='string'?JSON.parse(r):r;return v.success===true?'ZORO_HIDDEN_CALL_OK':'ZORO_HIDDEN_CALL_FAIL:'+r;")
             else:
                 if probe_state == "started":
                     with type(self).lock:
@@ -134,26 +134,26 @@ class ModelServer(http.server.BaseHTTPRequestHandler):
                 type(self).scan_dir = m_dir.group(1)
             if "- target.example" not in system_text:
                 type(self).failure = "operator target was not inferred into session scope before prompt rendering"
-            delta, reason = self.tool("bash", {"command": "id"})
+            delta, reason = self.tool("bash", {"command": "id && zoro-tool scan --help | head -1 && zoro-tool totp JBSWY3DPEHPK3PXP"})
         elif stage == 1:
             m = re.search(r"uid=\d+\([^)]*\) gid=\d+\([^)]*\)", last)
             type(self).uid_line = m.group(0) if m else "uid=0(root) gid=0(root) groups=0(root)"
-            if "uid=" not in last:
-                type(self).failure = f"bash id output missing: {last[:300]}"
+            if "uid=" not in last or "usage: zoro-tool scan" not in last or "\"success\":true" not in last:
+                type(self).failure = f"bash or zoro-tool CLI output missing: {last[:500]}"
             delta, reason = self.tool("bash", {"command": "curl -s https://169.254.169.254/latest/meta-data/"})
         elif stage == 2:
             if "out-of-scope" not in last:
                 type(self).failure = f"egress guard did not block metadata IP: {last[:300]}"
-            delta, reason = self.tool("tool_search", {"query": "totp", "limit": 1})
+            delta, reason = self.tool("tool_search", {"query": "terminal", "limit": 1})
         elif stage == 3:
-            if "Loaded" not in last or "totp" not in last:
-                type(self).failure = f"tool_search did not load totp: {last[:400]}"
-            if "totp" not in offered:
-                type(self).failure = f"totp not declared after tool_search: {sorted(offered)}; result={last[:300]}"
-            delta, reason = self.codemode("return await tools.totp({secret:'JBSWY3DPEHPK3PXP'});")
+            if "Loaded" not in last or "terminal" not in last:
+                type(self).failure = f"tool_search did not load terminal: {last[:400]}"
+            if "terminal" not in offered:
+                type(self).failure = f"terminal not declared after tool_search: {sorted(offered)}; result={last[:300]}"
+            delta, reason = self.codemode("return await tools.terminal({action:'list'});")
         elif stage == 4:
-            if "code" not in last:
-                type(self).failure = f"deferred totp through codemode failed: {last[:400]}"
+            if "success" not in last:
+                type(self).failure = f"deferred terminal through codemode failed: {last[:400]}"
             if not type(self).scan_dir:
                 type(self).failure = "prompt did not expose scan dir"
                 scan_path = "/missing"
@@ -280,8 +280,8 @@ def main():
     zoro_bin = pathlib.Path(sys.argv[2]).resolve()
     manifest = extension_manifest(binary, zoro_bin)
     ZORO_TOOLS.update(manifest.get("tools", []))
-    if len(ZORO_TOOLS) != 12:
-        raise RuntimeError(f"expected 12 deferred zoro tools from validation, got {len(ZORO_TOOLS)}")
+    if len(ZORO_TOOLS) != 3:
+        raise RuntimeError(f"expected 3 deferred zoro tools from validation, got {len(ZORO_TOOLS)}")
     if "session_start" in manifest.get("handlers", []):
         raise RuntimeError("zoro must not register a session_start handler")
     if manifest.get("commands"):
@@ -306,8 +306,18 @@ def main():
             (agent_dir / "settings.json").write_text(json.dumps(
                 {"quietStartup": True, "enableInstallTelemetry": False, "extensionsAutoUpgrade": False, "defaultProvider": "zoro-smoke", "defaultModel": "zoro-smoke"}))
             env = {k: v for k, v in os.environ.items() if not k.endswith(("_API_KEY", "_AUTH_TOKEN", "_OAUTH_TOKEN"))}
+            helper_path = ""
+            runtime = pathlib.Path(__file__).with_name("zoro_runtime.py").resolve()
+            if runtime.exists():
+                helper_dir = root / "bin"
+                helper_dir.mkdir()
+                helper = helper_dir / "zoro-tool"
+                helper.write_text(f'#!/bin/sh\nexec {sys.executable} {runtime} "$@"\n')
+                helper.chmod(0o755)
+                helper_path = str(helper_dir) + os.pathsep
             env.update(HOME=str(root), PIG_HOME=str(root / "library"),
                        OMPIG_SLIM_CODING_AGENT_DIR=str(agent_dir),
+                       PATH=helper_path + env.get("PATH", ""),
                        PI_OFFLINE="1", PI_TELEMETRY="0", PI_SKIP_VERSION_CHECK="1")
             install = subprocess.run([str(zoro_bin), "--install-assets"], env=env, capture_output=True, text=True)
             if install.returncode != 0:
@@ -416,7 +426,7 @@ def main():
                 raise SystemExit(1)
             print(
                 "zoro smoke: regular-chat overlay, implicit scan workspace, target inference, native tool retention, tool_search/codemode deferred access, "
-                "egress guard, native scan-state files, report filing, native parallel specialist roles, automatic final report: OK "
+                "egress guard, zoro-tool CLI helpers, native scan-state files, report filing, native parallel specialist roles, automatic final report: OK "
                 f"(system_prompt={ModelServer.prompt_chars} chars, direct_tools={ModelServer.offered_count}, "
                 f"zoro_direct={ModelServer.zoro_direct_count})"
             )

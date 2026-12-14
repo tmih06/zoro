@@ -55,7 +55,7 @@ type extRegistrar struct{ e *sdk.Extension }
 
 var zoroNamespace = &sdk.ToolNamespace{
 	Name: "zoro", Aliases: sdk.NewToolNamespaceAliases("pentest"),
-	Description: "Deferred pentest scan-state, verification, reporting, and execution tools.",
+	Description: "Deferred pentest validated-reporting and persistent-terminal tools.",
 }
 
 // hideMassActivatedZoro counters v0.3.3 role-child extension auto-activation.

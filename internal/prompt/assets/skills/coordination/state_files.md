@@ -23,7 +23,7 @@ $SCAN_DIR/
   degradation/    honest scan limitations
   threat-models/  shared target models and amendments
   reports/        filed findings, one JSON plus one Markdown per report
-  egress/         egress declarations written by register_egress
+  egress/         public third-party proxy/OOB egress declarations
   executive-summary.md  optional operator-facing final summary source
 ```
 
@@ -34,7 +34,7 @@ $SCAN_DIR/
 3. Prefer editing an existing coverage/report/candidate entry over writing a duplicate.
 4. Every `needs_follow_up`, `ruled_out`, or `not_applicable` coverage closure needs concrete evidence.
 5. Zoro automatically parses these files into rolling `final-report.*` artifacts. Invalid JSON is ignored, so validate mentally before writing and reread important files afterward. If `executive-summary.md` exists in the scan root, its text becomes the final report executive summary.
-6. Use native file tools only for data. Runtime actions still use deferred zoro tools: `scan`, `terminal`, `fetch_url`, `verify_*`, `diff_probe`, `register_egress`, and `totp`. Initial report filing uses `create_vulnerability_report` / `create_dependency_report` because those validate evidence, CVSS, dedupe, and rendering.
+6. Use native file tools only for data. Runtime helpers are container commands: `zoro-tool scan|fetch|verify-sqli|verify-ssti|verify-path-traversal|verify-timing|diff-probe|totp`. Only validated report filing and persistent terminal sessions use deferred zoro tools: `create_vulnerability_report`, `create_dependency_report`, and `terminal`.
 
 ## Notes — `notes/<note-id>.json`
 
@@ -199,6 +199,22 @@ To amend rather than replace, edit the file and append:
 ```json
 {"agent":"pentest-hunter","at":"2026-01-02T15:04:05.000Z","text":"Correction with concrete evidence."}
 ```
+
+## Egress — `egress/<egress-id>.json`
+
+Declare only public third-party infrastructure that the scan may contact for proxying or out-of-band validation. This is never target scope. Malformed, internal, loopback, private, or metadata hosts are ignored by the scope guard even if written here.
+
+```json
+{
+  "id": "egress-proxy-1",
+  "host": "proxy.example.net",
+  "purpose": "proxy",
+  "agent": "root",
+  "createdAt": "2026-01-02T15:04:05.000Z"
+}
+```
+
+`host` is one hostname or IP, not a URL or comma-separated list. `purpose` should name the concrete use (`proxy`, `proxy_list_source`, or `oob_validator`).
 
 ## Reports — `reports/<report-id>.json` and `.md`
 

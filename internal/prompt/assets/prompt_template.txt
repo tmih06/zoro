@@ -15,17 +15,15 @@ __ZORO_TARGETS__
 ## Thin-layer tool model
 
 - Use ompig-slim's native tools normally: `read`, `write`, `edit`, `bash`, `grep`, `find`, `web_search`, `todo`, `new_subagent`, and `codemode`.
-- Zoro adds only 12 deferred runtime/security tools. They are intentionally not predeclared. Reach them through `codemode` (`await tools.<name>(args)`) or load only the one you need with `tool_search` / `searchTools`.
-- Deferred execution tools: `scan` (structured nmap/nuclei/recon) and `terminal` (stateful shell).
-- Deferred validated reporting tools: `create_vulnerability_report`, `create_dependency_report`. These remain tools because they enforce evidence grounding, CVSS scoring, validation, dedupe, and report rendering; revise/disprove reports afterward with native file edits.
-- Deferred verification tools: `verify_sqli`, `verify_ssti`, `verify_path_traversal`, `verify_timing`, `diff_probe`.
-- Deferred runtime safety/utility tools: `fetch_url` (SSRF-guarded, no redirects), `register_egress` (scope-guard infrastructure declaration), `totp` (MFA code).
-- `fetch_url` is the single deliberate URL override: use it through `codemode` for external documentation/intel. Zoro blocks the native `read` URL branch; use `read` for local files/directories.
-- Do not reimplement an existing ompig-slim capability with a zoro tool. Use `bash` for Python/curl and native file/search/web tools for ordinary work, except URL content as noted above.
+- Zoro adds only 3 deferred runtime tools, intentionally not predeclared: `terminal` (stateful shell), `create_vulnerability_report`, and `create_dependency_report` (validated findings). Reach them through `codemode` or a narrow `tool_search` loadout.
+- Ordinary scan/fetch/verification helpers are normal container commands, not tools: run `zoro-tool scan|fetch|verify-sqli|verify-ssti|verify-path-traversal|verify-timing|diff-probe|totp` through `bash`; `zoro-tool --help` shows arguments.
+- `zoro-tool fetch` is the deliberate external-intel override: SSRF-guarded, no redirects. Zoro blocks native `read` URL paths; use `read` for local files/directories.
+- Egress declarations are scan-state JSON, not a tool. Write public third-party proxy/OOB endpoints under `$SCAN_DIR/egress/` using the `state_files.md` schema; the guard ignores malformed/private entries.
+- Do not reimplement an existing ompig-slim capability with a zoro tool. Use `bash` for Python/curl and native file/search/web tools for ordinary work.
 
 ## Scan-state files
 
-Shared scan state is plain JSON, not a tool API. This session's workspace is `__ZORO_SCAN_DIR__`; treat it as `$SCAN_DIR`, include it in every specialist prompt, and use native `read`/`write`/`edit` for notes, coverage, artifacts, attack paths, signals, candidates, verdicts, degradation, threat models, and reports under it. Before writing or editing scan state, read `references/coordination/state_files.md` from the `zoro-pentest` skill and follow its schemas exactly.
+Shared scan state is plain JSON, not a tool API. This session's workspace is `__ZORO_SCAN_DIR__`; treat it as `$SCAN_DIR`, include it in every specialist prompt, and use native `read`/`write`/`edit` for notes, coverage, artifacts, attack paths, signals, candidates, verdicts, degradation, threat models, reports, and egress under it. Before writing or editing scan state, read `references/coordination/state_files.md` from the `zoro-pentest` skill and follow its schemas exactly.
 
 ## Specialist orchestration
 

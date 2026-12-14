@@ -263,8 +263,9 @@ Core defaults:
 - Record negative/partial coverage as well as findings.
 - Use native ompig-slim tools for ordinary shell, file, search, and web work;
   scan state is plain JSON under the session scan workspace. Deferred zoro
-  tools are only for scan execution, safe fetch, verification probes,
-  validated report creation, egress declarations, persistent terminals, and TOTP.
+  tools are only for validated report creation and persistent terminals. Scan,
+  fetch, verification, egress, and TOTP helpers live outside the extension:
+  zoro-tool runs probes/fetches/auth codes, while egress is scan-state JSON.
 
 Reference index:
 %s

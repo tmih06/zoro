@@ -11,7 +11,7 @@ import (
 
 func TestPromptBuildAndSkills(t *testing.T) {
 	p := BuildSystemPrompt(PromptOptions{})
-	for _, want := range []string{"YOU ARE THE ROOT AGENT", "AUTHORIZED TARGETS:", "12 deferred runtime/security tools", "This session's workspace", "automatically rolls `final-report.*`", "new_subagent", "role:\"@pentest-recon\"", "run_in_background:false", "zoro-pentest"} {
+	for _, want := range []string{"YOU ARE THE ROOT AGENT", "AUTHORIZED TARGETS:", "3 deferred runtime tools", "This session's workspace", "automatically rolls `final-report.*`", "new_subagent", "role:\"@pentest-recon\"", "run_in_background:false", "zoro-pentest"} {
 		if !strings.Contains(p, want) {
 			t.Errorf("prompt missing %q", want)
 		}
@@ -61,7 +61,7 @@ func TestSpecialistRolesSelectOnlyNeededZoroTools(t *testing.T) {
 			}
 			selected++
 		}
-		if selected == 0 || selected > 12 {
+		if selected == 0 || selected > 2 {
 			t.Fatalf("%s selects %d zoro tools; expected a small role-specific subset", entry.Name(), selected)
 		}
 		if !strings.Contains(text, "codemode") || !strings.Contains(text, "hides those declarations") {
@@ -79,7 +79,7 @@ func TestSpecialistsBecomeNativeRolePrompts(t *testing.T) {
 		if !strings.HasPrefix(specialist.Name, "pentest-") {
 			t.Fatalf("bad specialist name %q", specialist.Name)
 		}
-		if len(specialist.Tools) == 0 || len(specialist.Tools) > 12 {
+		if len(specialist.Tools) == 0 || len(specialist.Tools) > 2 {
 			t.Fatalf("%s has %d scoped zoro tools", specialist.Name, len(specialist.Tools))
 		}
 		rolePrompt := RolePrompt(specialist)
