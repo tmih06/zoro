@@ -1,20 +1,62 @@
 {
   "coverage": [],
   "degradations": [],
-  "disproven_findings": [
-    {
-      "id": "vuln-0001",
-      "reason": "reproduced as benign echo, not injection",
-      "status": "disproven",
-      "title": "SQL injection in login form"
-    }
-  ],
+  "disproven_findings": null,
   "executive_summary": "golden run",
   "findings": [
     {
       "agent": "golden",
+      "assumptions": "assumed",
+      "code_locations": [
+        {
+          "file": "app/login.go",
+          "start_line": 10
+        }
+      ],
+      "confidence": "high",
+      "confidence_rationale": null,
+      "counterevidence": "none: baseline differs",
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "cve": null,
+      "cvss": 7.5,
+      "cvss_breakdown": {
+        "attack_complexity": "L",
+        "attack_vector": "N",
+        "availability": "N",
+        "confidentiality": "H",
+        "integrity": "N",
+        "privileges_required": "N",
+        "scope": "U",
+        "user_interaction": "N"
+      },
+      "cwe": "CWE-89",
+      "description": "desc",
+      "endpoint": "/login",
+      "evidence": "union select password hash extracted",
+      "findingClass": "dynamic",
+      "fix_effort": "low",
+      "fix_pr_body": null,
+      "fix_verification": null,
+      "http_exchange_ids": [],
+      "id": "vuln-0001",
+      "impact": "extract credentials token data",
+      "method": "POST",
+      "poc_description": "pd",
+      "poc_script_code": "curl x",
+      "remediation_steps": "fix it",
+      "revisions": [],
+      "severity": "high",
+      "severity_change_conditions": "drop if patched",
+      "target": "example.com",
+      "technical_analysis": "ta",
+      "title": "SQLi in login",
+      "updatedAt": "2026-01-01T00:00:00.000Z",
+      "verification_method": null
+    },
+    {
+      "agent": "golden",
       "assumptions": "reachable",
-      "createdAt": "2026-12-11T03:04:22.295Z",
+      "createdAt": "2026-01-01T00:00:00.000Z",
       "cve": "CVE-2021-23337",
       "cvss": 7.5,
       "cwe": null,
@@ -52,10 +94,10 @@
       "target": "repo",
       "technical_analysis": null,
       "title": "CVE in lodash",
-      "updatedAt": "2026-12-11T03:04:22.295Z"
+      "updatedAt": "2026-01-01T00:00:00.000Z"
     }
   ],
-  "finished_at": "2026-12-11T03:04:22.296Z",
+  "finished_at": "2026-01-01T00:00:00.000Z",
   "metrics": {
     "duration_seconds": 0,
     "main_session_cost": null,
@@ -66,8 +108,8 @@
     "subagent_tokens": null
   },
   "open_follow_ups": [],
-  "scan_id": "scan-mxiejx1y-240233",
+  "scan_id": "scan-golden-000000",
   "scan_mode": "quick",
-  "started_at": "2026-12-11T03:04:22.294Z",
+  "started_at": "2026-01-01T00:00:00.000Z",
   "target": "example.com"
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/tmih06/zoro/internal/scope"
 	"github.com/tmih06/zoro/internal/store"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -111,7 +112,7 @@ func regFinishScan(reg registrar, ex executor.Executor) {
 
 Call only when testing is complete: every hypothesis resolved, coverage reconciled, findings filed. Assembles final-report.json plus a human-readable final-report.md in the scan directory from the reports, coverage ledger, and threat models, and marks the scan finished. The conversation can continue afterward for follow-up discussion. Each filed report also carries a sibling .md next to its .json under reports/.
 GATE: the call is REJECTED while any coverage entry is still needs_follow_up, or while a findings note carries concrete exploit proof (uid=, /etc/passwd, union select, OOB callback, …) that was never filed as a report. Resolve them first — or pass force=true to close with the gaps disclosed in the report.
-Before calling: list_reports to confirm what was filed, and list_coverage(outcome="needs_follow_up") to confirm nothing is still open.`,
+Before calling: read the scan's reports/*.json files to confirm what was filed, and coverage/*.json to confirm no outcome is still needs_follow_up.`,
 		objSchema(map[string]any{
 			"executive_summary": sProp("Short summary of the scan's outcome for the report header."),
 			"force":             boolProp("Set true to finish despite open follow-ups or unfiled proven findings — the gaps are disclosed in the report instead of blocking."),
@@ -706,7 +707,7 @@ func absInt(v int) int {
 func regStartScan(reg registrar) {
 	reg.Tool("start_scan", "Start Scan", `Bind this conversation to an authorized pentest target and create the shared scan workspace.
 
-Call this only after the operator names the target and requested depth. A live scan unlocks the shared-state tools (notes, coverage, findings, signals, reports, plan) and enables target-scope egress checks. Ordinary chat does not need a scan.
+Call this only after the operator names the target and requested depth. A live scan creates the shared JSON state workspace (notes, coverage, artifacts, candidates, reports, and related files), enables target-scope egress checks, and returns the scan dir agents should edit with native read/write/edit. Ordinary chat does not need a scan.
 
 scan_mode selects the methodology depth: quick, standard, deep, or diff. If a scan is already active, pass force=true to close it and start over.`,
 		objSchema(map[string]any{
@@ -742,6 +743,11 @@ scan_mode selects the methodology depth: quick, standard, deep, or diff. If a sc
 			scan, err := c.RootStore().BeginScan(target, scanMode, true)
 			if err != nil {
 				return c.Fail("Could not start scan state: " + err.Error())
+			}
+			for _, bucket := range []string{"notes", "coverage", "artifacts", "attack-path", "signals", "candidates", "verdicts", "degradation", "threat-models", "reports", "egress"} {
+				if err := os.MkdirAll(filepath.Join(scan.Dir, bucket), 0o700); err != nil {
+					return c.Fail("Could not create scan state directories: " + err.Error())
+				}
 			}
 			return c.JSON(map[string]any{
 				"success": true, "scan_id": scan.ScanID, "target": scan.Target,
@@ -978,15 +984,4 @@ func firstStr(m map[string]any, keys ...string) string {
 		}
 	}
 	return ""
-}
-
-// regExecTools wires the execution-surface tools. totp lives in regEgressEtc,
-// mirroring the TS file layout.
-func regExecTools(reg registrar, ex executor.Executor) {
-	regFetchURL(reg, ex)
-	regFinishScan(reg, ex)
-	regTerminal(reg, ex)
-	regVerifyTools(reg, ex)
-	regScan(reg, ex)
-	regStartScan(reg)
 }

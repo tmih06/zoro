@@ -6,8 +6,8 @@ Usage: smoke.py <ompig-slim-binary> <zoro-extension-binary>
 Flow: the regular chat loop receives zoro's compact overlay and native
 loadout, the scripted model explicitly calls deferred `start_scan`, bash
 runs `id`, the egress guard blocks a metadata-IP curl, codemode reaches
-deferred scan-state/reporting tools, finish_scan gates open coverage, and
-the final report is written.
+deferred runtime/reporting tools, native writes create scan-state files,
+finish_scan gates open coverage, and the final report is written.
 """
 import http.server
 import json
@@ -49,6 +49,7 @@ class ModelServer(http.server.BaseHTTPRequestHandler):
     specialist_result = ""
     specialist_branches = set()
     specialist_probe_state = {}
+    scan_dir = ""
     lock = threading.Lock()
 
     def log_message(self, *_):
@@ -78,7 +79,7 @@ class ModelServer(http.server.BaseHTTPRequestHandler):
             if probe_state is None:
                 with type(self).lock:
                     type(self).specialist_probe_state[branch] = "started"
-                delta, reason = self.codemode("const r=await tools.create_note({title:'CHILD_PROBE_"+branch.upper()+"',content:'probe',category:'general'});const v=typeof r==='string'?JSON.parse(r):r;return v.success===true?'ZORO_HIDDEN_CALL_OK':'ZORO_HIDDEN_CALL_FAIL:'+r;")
+                delta, reason = self.codemode("const r=await tools.totp({secret:'JBSWY3DPEHPK3PXP'});const v=typeof r==='string'?JSON.parse(r):r;return v.success===true?'ZORO_HIDDEN_CALL_OK':'ZORO_HIDDEN_CALL_FAIL:'+r;")
             else:
                 if probe_state == "started":
                     with type(self).lock:
@@ -129,6 +130,9 @@ class ModelServer(http.server.BaseHTTPRequestHandler):
         elif stage == 1:
             if "scan_id" not in last:
                 type(self).failure = f"explicit start_scan did not bind scan state: {last[:300]}"
+            m_dir = re.search(r'"dir"\s*:\s*"([^"]+)"', last)
+            if m_dir:
+                type(self).scan_dir = m_dir.group(1)
             delta, reason = self.tool("bash", {"command": "id"})
         elif stage == 2:
             m = re.search(r"uid=\d+\([^)]*\) gid=\d+\([^)]*\)", last)
@@ -139,34 +143,51 @@ class ModelServer(http.server.BaseHTTPRequestHandler):
         elif stage == 3:
             if "out-of-scope" not in last:
                 type(self).failure = f"egress guard did not block metadata IP: {last[:300]}"
-            delta, reason = self.tool("tool_search", {"query": "create_note", "limit": 1})
+            delta, reason = self.tool("tool_search", {"query": "totp", "limit": 1})
         elif stage == 4:
-            if "Loaded" not in last or "create_note" not in last:
-                type(self).failure = f"tool_search did not load create_note: {last[:400]}"
-            if "create_note" not in offered:
-                type(self).failure = f"create_note not declared after tool_search: {sorted(offered)}; result={last[:300]}"
-            note_args = json.dumps({
+            if "Loaded" not in last or "totp" not in last:
+                type(self).failure = f"tool_search did not load totp: {last[:400]}"
+            if "totp" not in offered:
+                type(self).failure = f"totp not declared after tool_search: {sorted(offered)}; result={last[:300]}"
+            delta, reason = self.codemode("return await tools.totp({secret:'JBSWY3DPEHPK3PXP'});")
+        elif stage == 5:
+            if "code" not in last:
+                type(self).failure = f"deferred totp through codemode failed: {last[:400]}"
+            if not type(self).scan_dir:
+                type(self).failure = "start_scan result did not expose scan dir"
+                scan_path = "/missing"
+            else:
+                scan_path = type(self).scan_dir
+            note = {
+                "id": "note-login-rce-proof",
                 "title": "Remote shell proof on login",
                 "content": f"Command execution proof: {type(self).uid_line} — shell obtained on target.",
                 "category": "findings",
-            })
-            delta, reason = self.codemode(f"return await tools.create_note({note_args});")
-        elif stage == 5:
-            if "note_id" not in last:
-                type(self).failure = f"loaded create_note failed: {last[:400]}"
-            coverage_args = json.dumps({
-                "surface": "/login", "risk_area": "auth", "outcome": "needs_follow_up",
-                "evidence": "shell proof filed as note, report pending",
-            })
-            delta, reason = self.codemode(f"return await tools.record_coverage({coverage_args});")
+                "tags": ["rce"],
+                "agent": "root",
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "2026-01-01T00:00:00.000Z",
+            }
+            delta, reason = self.tool("write", {"path": scan_path + "/notes/note-login-rce-proof.json", "content": json.dumps(note, indent=2)})
         elif stage == 6:
-            if "coverage_id" not in last:
-                type(self).failure = f"codemode record_coverage failed: {last[:400]}"
+            coverage = {
+                "id": "cov-login-auth",
+                "surface": "/login",
+                "riskArea": "auth",
+                "outcome": "needs_follow_up",
+                "evidence": "shell proof filed as note, report pending",
+                "agent": "root",
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "2026-01-01T00:00:00.000Z",
+                "history": [],
+            }
+            delta, reason = self.tool("write", {"path": type(self).scan_dir + "/coverage/cov-login-auth.json", "content": json.dumps(coverage, indent=2)})
+        elif stage == 7:
             finish_args = json.dumps({"executive_summary": "premature close attempt"})
             delta, reason = self.codemode(f"return await tools.finish_scan({finish_args});")
-        elif stage == 7:
+        elif stage == 8:
             if "Scan cannot finish" not in last:
-                type(self).failure = f"finish_scan gate did not reject: {last[:400]}"
+                type(self).failure = f"finish_scan gate did not reject native coverage state: {last[:400]}"
             report_args = json.dumps({
                 "title": "Remote shell proof on login",
                 "description": "Login endpoint yields command execution.",
@@ -191,29 +212,40 @@ class ModelServer(http.server.BaseHTTPRequestHandler):
                 },
             })
             delta, reason = self.codemode(f"return await tools.create_vulnerability_report({report_args});")
-        elif stage == 8:
+        elif stage == 9:
             if "created" not in last and "report_id" not in last:
                 type(self).failure = f"report filing failed: {last[:400]}"
-            cov_ids = re.findall(r'"coverage_id"\s*:\s*"([^"]+)"', "\n".join(str(m.get("content", "")) for m in tool_results))
-            cov_id = cov_ids[-1] if cov_ids else "unknown"
-            coverage_update = json.dumps({
-                "coverage_id": cov_id, "outcome": "no_issue_found", "evidence": "auth tested; shell finding reported",
-            })
-            delta, reason = self.codemode(f"return await tools.update_coverage({coverage_update});")
-        elif stage == 9:
+            coverage = {
+                "id": "cov-login-auth",
+                "surface": "/login",
+                "riskArea": "auth",
+                "outcome": "no_issue_found",
+                "evidence": "auth tested; shell finding reported",
+                "agent": "root",
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "2026-01-01T00:00:01.000Z",
+                "history": [{
+                    "outcome": "needs_follow_up",
+                    "evidence": "shell proof filed as note, report pending",
+                    "at": "2026-01-01T00:00:00.000Z",
+                    "agent": "root",
+                }],
+            }
+            delta, reason = self.tool("write", {"path": type(self).scan_dir + "/coverage/cov-login-auth.json", "content": json.dumps(coverage, indent=2)})
+        elif stage == 10:
             def specialist_args(label):
                 return {
-                    "prompt": f"Recon target.example branch {label}",
+                    "prompt": f"Recon target.example branch {label}. Scan dir: {type(self).scan_dir}",
                     "description": f"Map attack surface {label}",
                     "role": "@pentest-recon",
-                    "tool": ["bash", "read", "grep", "find", "web_search", "todo", "codemode"],
+                    "tool": ["bash", "read", "write", "edit", "grep", "find", "web_search", "todo", "codemode"],
                     "run_in_background": False,
                 }
             one = json.dumps(specialist_args("one"), separators=(",", ":"))
             two = json.dumps(specialist_args("two"), separators=(",", ":"))
             script = "const [one,two] = await Promise.all([tools.new_subagent(" + one + "),tools.new_subagent(" + two + ")]); return one + '\\n' + two;"
             delta, reason = self.codemode(script)
-        elif stage == 10:
+        elif stage == 11:
             type(self).specialist_result = last[:800]
             if last.count("RECON_SPECIALIST_OK") < 2:
                 type(self).failure = f"parallel specialist results missing: {last[:400]}"
@@ -251,8 +283,8 @@ def main():
     zoro_bin = pathlib.Path(sys.argv[2]).resolve()
     manifest = extension_manifest(binary, zoro_bin)
     ZORO_TOOLS.update(manifest.get("tools", []))
-    if len(ZORO_TOOLS) != 43:
-        raise RuntimeError(f"expected 43 deferred zoro tools from validation, got {len(ZORO_TOOLS)}")
+    if len(ZORO_TOOLS) != 14:
+        raise RuntimeError(f"expected 14 deferred zoro tools from validation, got {len(ZORO_TOOLS)}")
     if "session_start" in manifest.get("handlers", []):
         raise RuntimeError("zoro must not register a session_start handler")
     if manifest.get("commands"):
@@ -327,14 +359,14 @@ def main():
             send({"type": "prompt", "id": "smoke-target", "message": "target.example, standard depth"})
 
             deadline = time.time() + 150
-            while time.time() < deadline and ModelServer.stage < 12:
+            while time.time() < deadline and ModelServer.stage < 13:
                 time.sleep(0.25)
-            if ModelServer.stage < 12:
+            if ModelServer.stage < 13:
                 raise TimeoutError(f"model stages incomplete: stage={ModelServer.stage} failure={ModelServer.failure}")
             child_deadline = time.time() + 30
             while time.time() < child_deadline and not ModelServer.specialist_seen:
                 time.sleep(0.25)
-            expected_child_native = {"bash", "read", "grep", "find", "web_search", "todo", "codemode"}
+            expected_child_native = {"bash", "read", "write", "edit", "grep", "find", "web_search", "todo", "codemode"}
             actual_child_zoro = ModelServer.specialist_tools & ZORO_TOOLS
             if ModelServer.specialist_count != 2:
                 ModelServer.failure = f"expected 2 pentest-recon children, got {ModelServer.specialist_count}; result=" + ModelServer.specialist_result
@@ -366,7 +398,7 @@ def main():
                 raise SystemExit(1)
             print(
                 "zoro smoke: regular-chat overlay, explicit start_scan, native tool retention, tool_search/codemode deferred access, "
-                "egress guard, finish gate, report filing, native parallel specialist roles, final report: OK "
+                "egress guard, native scan-state files, finish gate, report filing, native parallel specialist roles, final report: OK "
                 f"(system_prompt={ModelServer.prompt_chars} chars, direct_tools={ModelServer.offered_count}, "
                 f"zoro_direct={ModelServer.zoro_direct_count})"
             )

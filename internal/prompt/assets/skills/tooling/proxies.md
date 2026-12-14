@@ -27,7 +27,7 @@ signature block — fix the request (timing/UA/payload), read `references/toolin
 The bash scope guard rejects commands containing literal hosts/IPs that are
 not the scan target — proxy sources, validators, and the proxies themselves
 all need `register_egress` BEFORE the commands below run. Entries are
-per-scan and shared, so check `list_egress` before re-registering:
+per-scan and shared, so read the scan's `egress/*.json` files before re-registering:
 
 ```text
 register_egress hosts=[
@@ -189,7 +189,7 @@ exit IP is rejected instantly, the target runs an exit-list ban; go residential
 2. HTTPS targets need CONNECT or SOCKS — test it; "http proxy" doesn't imply it.
 3. Discard transparent proxies — they advertise your origin IP.
 4. Keep state in `/tmp/zoro-scratch` (`elite.txt`, `alive.txt`, `pxc.conf`) and
-   `create_note` the working egress so sibling agents reuse it — each agent
+   write the working egress as a note JSON file so sibling agents reuse it — each agent
    validating its own pool triples the block-detection surface.
 5. Drop one timing profile when rotating (see `tool_recovery`) — a fresh IP
    hitting the same burst rate gets banned in the same number of requests.

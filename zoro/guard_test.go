@@ -24,7 +24,7 @@ func TestGuardTable(t *testing.T) {
 	if blocked, _ := guardToolCall(b, "bash", map[string]any{"command": "id"}); blocked {
 		t.Fatal("normal bash must pass without a scan")
 	}
-	if blocked, _ := guardToolCall(b, "create_note", nil); blocked {
+	if blocked, _ := guardToolCall(b, "write", nil); blocked {
 		t.Fatal("tool_call guard must not duplicate scan-state gating")
 	}
 	if blocked, reason := guardToolCall(b, "read", map[string]any{"path": "https://example.com/docs"}); !blocked || !strings.Contains(reason, "fetch_url") {

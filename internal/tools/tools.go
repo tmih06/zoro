@@ -1,19 +1,16 @@
 package tools
 
-// Scan tools. Every zoro tool is deferred: callable through ompig-slim's
-// codemode/tool_search layer in the regular harness, but never declared
-// upfront to the model.
+// Runtime/security tools. Shared scan state is plain JSON under the scan
+// directory, so ordinary state CRUD is deliberately left to ompig-slim's
+// native read/write/edit tools. Every zoro tool is deferred: callable through
+// codemode/tool_search, but never declared upfront to the model.
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
-	"strings"
 
 	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
 	"github.com/tmih06/zoro/internal/executor"
-	"github.com/tmih06/zoro/internal/params"
-	"github.com/tmih06/zoro/internal/store"
 )
 
 // --- param helpers ----------------------------------------------------------
@@ -67,285 +64,39 @@ func boolProp(desc string) map[string]any {
 	return map[string]any{"type": "boolean", "description": desc}
 }
 
-// Register wires the deferred pentest tool set into the extension.
+// Register wires the deferred runtime/security tool set into the extension.
 func Register(e *sdk.Extension, ex executor.Executor) {
 	registerAll(extRegistrar{e: e}, ex)
 }
 
-// registerAll wires every tool through the registrar seam.
+// registerAll wires every tool through the registrar seam. The order is the
+// stable manifest order asserted by validation and smoke.
 func registerAll(r registrar, ex executor.Executor) {
-	regNotes(r)
-	regCoverage(r)
-	regThreatModel(r)
+	regStartScan(r)
+	regScan(r, ex)
 	regReportTools(r)
-	regArtifactsPlanSignals(r)
-	regExecTools(r, ex)
-	regCandidates(r)
-	regEgressEtc(r)
+	regFinishScan(r, ex)
+	regTerminal(r, ex)
+	regFetchURL(r, ex)
+	regVerifyTools(r, ex)
+	regEgress(r)
+	regTOTP(r)
 }
 
 // ZoroToolNames lists every tool this extension registers, in registration order.
 var ZoroToolNames = []string{
-	"create_note", "list_notes", "get_note", "update_note", "delete_note",
-	"record_coverage", "update_coverage", "list_coverage",
-	"get_threat_model", "save_threat_model", "amend_threat_model",
-	"create_vulnerability_report", "create_dependency_report",
-	"update_vulnerability_report", "list_reports", "get_report", "disprove_report",
-	"record_artifact", "list_artifacts",
-	"record_attack_hop", "get_attack_path",
-	"update_plan", "get_plan",
-	"record_signal", "list_signals", "ack_signal",
-	"fetch_url", "finish_scan",
+	"start_scan",
+	"scan",
+	"create_vulnerability_report",
+	"create_dependency_report",
+	"finish_scan",
 	"terminal",
-	"verify_sqli", "verify_ssti", "verify_path_traversal", "verify_timing", "diff_probe",
-	"scan", "start_scan",
-	"record_candidate", "submit_verdict",
-	"record_degradation", "list_degradation",
-	"register_egress", "list_egress",
+	"fetch_url",
+	"verify_sqli",
+	"verify_ssti",
+	"verify_path_traversal",
+	"verify_timing",
+	"diff_probe",
+	"register_egress",
 	"totp",
-}
-
-// --- notes ------------------------------------------------------------------
-
-func noteJSON(n *store.Note, caller string) map[string]any {
-	m := map[string]any{
-		"id": n.ID, "title": n.Title, "content": n.Content, "category": n.Category,
-		"tags": n.Tags, "agent_name": n.Agent, "created_at": n.CreatedAt, "updated_at": n.UpdatedAt,
-	}
-	if caller != "" && n.Agent == caller {
-		m["by_you"] = true
-	}
-	return m
-}
-
-func regNotes(reg registrar) {
-	reg.ScanTool("create_note", "Create Note", `Document an observation, finding, methodology step, or research note.
-
-Notes are visible to every agent in the same scan for the lifetime of the run. Each note records the agent that wrote it, so list_notes / get_note show the author (agent_name) and flag your own notes with by_you.
-
-For actionable tasks, use todo instead — notes are for capturing information, todos are for tracking work.`,
-		objSchema(map[string]any{
-			"title":    sProp("Short note title."),
-			"content":  sProp("The note body (markdown)."),
-			"category": enumProp("general | findings | methodology | questions | assets", "general", "findings", "methodology", "questions", "assets"),
-			"tags":     strArrProp("Optional tags."),
-		}, "title", "content"),
-		func(c Call, st *store.Scan) string {
-			n, err := st.CreateNote(&store.Note{
-				Title: c.Str("title"), Content: c.Str("content"),
-				Category: c.Str("category"), Tags: c.StrList("tags"), Agent: c.Caller(),
-			})
-			if err != nil {
-				return c.Fail(err.Error())
-			}
-			return c.JSON(map[string]any{"success": true, "note_id": n.ID})
-		})
-
-	reg.ScanTool("list_notes", "List Notes", `List notes in the scan scratchpad, newest last. Optional filters: category, and a free-text search over title/content/tags.`,
-		objSchema(map[string]any{
-			"category": sProp("Filter by category."),
-			"search":   sProp("Free-text search over title, content, and tags."),
-		}),
-		func(c Call, st *store.Scan) string {
-			caller := c.Caller()
-			cat := strings.TrimSpace(c.Str("category"))
-			search := strings.ToLower(strings.TrimSpace(c.Str("search")))
-			var notes []map[string]any
-			for _, n := range st.ListNotes() {
-				if cat != "" && n.Category != cat {
-					continue
-				}
-				if search != "" {
-					hay := strings.ToLower(n.Title + "\n" + n.Content + "\n" + strings.Join(n.Tags, " "))
-					if !strings.Contains(hay, search) {
-						continue
-					}
-				}
-				notes = append(notes, noteJSON(&n, caller))
-			}
-			if notes == nil {
-				notes = []map[string]any{}
-			}
-			return c.JSON(map[string]any{"success": true, "count": len(notes), "notes": notes})
-		})
-
-	reg.ScanTool("get_note", "Get Note", `Read one note in full by id.`,
-		objSchema(map[string]any{"note_id": sProp("Note id from create_note / list_notes.")}, "note_id"),
-		func(c Call, st *store.Scan) string {
-			n := st.GetNote(c.Str("note_id"))
-			if n == nil {
-				return c.Fail(fmt.Sprintf("Note '%s' not found", c.Str("note_id")))
-			}
-			return c.JSON(map[string]any{"success": true, "note": noteJSON(n, c.Caller())})
-		})
-
-	reg.ScanTool("update_note", "Update Note", `Revise an existing note (title, content, tags).`,
-		objSchema(map[string]any{
-			"note_id": sProp("Note id to revise."),
-			"title":   sProp("New title (optional)."),
-			"content": sProp("New body (optional)."),
-			"tags":    strArrProp("New tags (optional)."),
-		}, "note_id"),
-		func(c Call, st *store.Scan) string {
-			n, err := st.UpdateNote(c.Str("note_id"), store.NotePatch{
-				Title: c.StrOrNil("title"), Content: c.StrOrNil("content"),
-				Tags: c.StrList("tags"),
-			})
-			if err != nil {
-				return c.Fail(err.Error())
-			}
-			return c.JSON(map[string]any{"success": true, "note_id": n.ID})
-		})
-
-	reg.ScanTool("delete_note", "Delete Note", `Delete a note by id.`,
-		objSchema(map[string]any{"note_id": sProp("Note id to delete.")}, "note_id"),
-		func(c Call, st *store.Scan) string {
-			st.DeleteNote(c.Str("note_id"))
-			return c.JSON(map[string]any{"success": true, "note_id": c.Str("note_id")})
-		})
-}
-
-// --- coverage ---------------------------------------------------------------
-
-func coverageJSON(c *store.CoverageEntry) map[string]any {
-	return map[string]any{
-		"id": c.ID, "surface": c.Surface, "risk_area": c.RiskArea, "outcome": c.Outcome,
-		"evidence": c.Evidence, "agent_name": c.Agent, "created_at": c.CreatedAt,
-		"updated_at": c.UpdatedAt,
-	}
-}
-
-func regCoverage(reg registrar) {
-	reg.ScanTool("record_coverage", "Record Coverage", `Record that you reviewed a surface, and how that review closed.
-
-A scan that only reports findings cannot answer the question every client asks: what did you actually check? This tool captures that negative space. Record an entry whenever you finish assessing a surface for a risk — including (especially including) when you found nothing.
-
-Coverage is not append-only bookkeeping: if this surface and risk already have an entry — yours or another agent's — this call is rejected and returns that entry's id, because two rows for one surface leave the report showing a stale conclusion next to its replacement. Call update_coverage on the id instead.`,
-		objSchema(map[string]any{
-			"surface":   sProp(`The surface assessed, e.g. "POST /api/users" or "auth/session.py".`),
-			"risk_area": sProp(`The risk assessed, e.g. "idor", "sqli", "secrets".`),
-			"outcome":   enumProp("One of: "+strings.Join(store.CoverageOutcomesList, ", "), store.CoverageOutcomesList...),
-			"evidence":  sProp("Evidence — required for ruled_out / not_applicable / needs_follow_up."),
-		}, "surface", "risk_area", "outcome"),
-		func(c Call, st *store.Scan) string {
-			entry, err := st.RecordCoverage(store.CoverageInput{
-				Surface: c.Str("surface"), RiskArea: c.Str("risk_area"),
-				Outcome: c.Str("outcome"), Evidence: c.Str("evidence"),
-				Agent: c.Caller(),
-			})
-			if err != nil {
-				var conflict *store.CoverageConflictError
-				if errors.As(err, &conflict) {
-					return c.JSON(map[string]any{
-						"success":     false,
-						"error":       conflict.Error(),
-						"coverage_id": conflict.Existing.ID, "existing_outcome": conflict.Existing.Outcome,
-					})
-				}
-				return c.Fail(err.Error())
-			}
-			return c.JSON(map[string]any{"success": true, "coverage_id": entry.ID})
-		})
-
-	reg.ScanTool("update_coverage", "Update Coverage", `Change how an already-recorded surface closed.
-
-The ledger is shared and mutable: when you resolve a surface another agent left open — or find that a closed one is not — move that entry with update_coverage instead of recording a second one for the same surface. The previous state is kept as history.`,
-		objSchema(map[string]any{
-			"coverage_id": sProp("Entry id from record_coverage / list_coverage."),
-			"outcome":     enumProp("New outcome.", store.CoverageOutcomesList...),
-			"evidence":    sProp("What changed — required for ruled_out / not_applicable / needs_follow_up."),
-		}, "coverage_id", "outcome"),
-		func(c Call, st *store.Scan) string {
-			updated, err := st.UpdateCoverage(c.Str("coverage_id"), c.Str("outcome"), c.Str("evidence"), c.Caller())
-			if err != nil {
-				return c.Fail(err.Error())
-			}
-			return c.JSON(map[string]any{"success": true, "coverage_id": updated.ID, "outcome": updated.Outcome})
-		})
-
-	reg.ScanTool("list_coverage", "List Coverage", `List coverage entries recorded so far in this scan.
-
-Returns each entry's id, surface, risk_area, outcome, evidence preview, and the agent that recorded it, plus outcome_counts across the whole scan. Filter on needs_follow_up before finishing the scan to see what is still open.`,
-		objSchema(map[string]any{
-			"outcome": enumProp("Optional outcome filter.", store.CoverageOutcomesList...),
-			"surface": sProp("Optional case-insensitive substring filter on the surface name."),
-		}),
-		func(c Call, st *store.Scan) string {
-			outcome := strings.TrimSpace(c.Str("outcome"))
-			surface := strings.ToLower(strings.TrimSpace(c.Str("surface")))
-			all := st.ListCoverage()
-			counts := map[string]int{}
-			for _, c := range all {
-				counts[c.Outcome]++
-			}
-			var entries []map[string]any
-			for _, c := range all {
-				if outcome != "" && c.Outcome != outcome {
-					continue
-				}
-				if surface != "" && !strings.Contains(strings.ToLower(c.Surface), surface) {
-					continue
-				}
-				ev := c.Evidence
-				if len(ev) > 240 {
-					ev = params.TruncateRunes(ev, 240)
-				}
-				entries = append(entries, map[string]any{
-					"coverage_id": c.ID, "surface": c.Surface, "risk_area": c.RiskArea,
-					"outcome": c.Outcome, "evidence": ev, "agent_name": c.Agent,
-				})
-			}
-			if entries == nil {
-				entries = []map[string]any{}
-			}
-			return c.JSON(map[string]any{"success": true, "count": len(entries), "outcome_counts": counts, "entries": entries})
-		})
-}
-
-// --- threat model -----------------------------------------------------------
-
-func regThreatModel(reg registrar) {
-	reg.ScanTool("get_threat_model", "Get Threat Model", `Read the shared threat model for a target. Falls back to listing known models when none exists for the target.`,
-		objSchema(map[string]any{"target": sProp("Host, URL, or repository path.")}, "target"),
-		func(c Call, st *store.Scan) string {
-			target := strings.TrimSpace(c.Str("target"))
-			if m := st.GetThreatModel(target); m != nil {
-				return c.JSON(map[string]any{"success": true, "threat_model": m})
-			}
-			var models []store.ThreatModel
-			for _, m := range st.ListThreatModels() {
-				mm := m
-				models = append(models, mm)
-			}
-			return c.JSON(map[string]any{"success": true, "found": false, "known_models": models})
-		})
-
-	reg.ScanTool("save_threat_model", "Save Threat Model", `Save (replace) the shared threat model for a target.`,
-		objSchema(map[string]any{
-			"target": sProp("Host, URL, or repository path the model describes."),
-			"model":  sProp("The threat model (markdown): assets, trust boundaries, actors, abuse paths."),
-		}, "target", "model"),
-		func(c Call, st *store.Scan) string {
-			target := strings.TrimSpace(c.Str("target"))
-			if err := st.SaveThreatModel(target, c.Str("model"), c.Caller()); err != nil {
-				return c.Fail(err.Error())
-			}
-			return c.JSON(map[string]any{"success": true, "target": target})
-		})
-
-	reg.ScanTool("amend_threat_model", "Amend Threat Model", `Append an attributed correction to a target's threat model.
-
-Use when your testing disproves the shared model — a boundary it calls trusted turns out to be attacker-reachable, a role it did not know about, a host or endpoint it never listed. The amendment is appended, not merged.`,
-		objSchema(map[string]any{
-			"target":   sProp("The same host, URL, or repository path the model describes."),
-			"addendum": sProp("The correction, in Markdown, with the endpoint/host/file/control that proves it."),
-		}, "target", "addendum"),
-		func(c Call, st *store.Scan) string {
-			target := strings.TrimSpace(c.Str("target"))
-			count, err := st.AmendThreatModel(target, c.Str("addendum"), c.Caller())
-			if err != nil {
-				return c.Fail(err.Error())
-			}
-			return c.JSON(map[string]any{"success": true, "target": target, "amendment_count": count})
-		})
 }

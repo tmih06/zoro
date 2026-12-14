@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 var tsRe = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z`)
@@ -66,6 +67,7 @@ func TestReportGoldenScenario(t *testing.T) {
 		"endpoint": "/login", "method": "POST", "cwe": "CWE-89",
 		"code_locations": []any{map[string]any{"file": "app/login.go", "start_line": float64(10)}},
 	})
+	time.Sleep(2 * time.Millisecond) // keep report ordering deterministic at millisecond timestamp precision
 	call("create_dependency_report", map[string]any{
 		"title": "CVE in lodash", "description": "proto pollution", "target": "repo",
 		"cve": "CVE-2021-23337", "package_name": "lodash", "installed_version": "4.17.20",
@@ -75,12 +77,6 @@ func TestReportGoldenScenario(t *testing.T) {
 		"contextual_cvss_breakdown": cvss,
 		"contextual_cvss_reasoning": "used in request handling",
 		"fixed_version":             "4.17.21",
-	})
-	call("update_vulnerability_report", map[string]any{
-		"report_id": "vuln-0001", "update_reason": "title polish", "title": "SQL injection in login form",
-	})
-	call("disprove_report", map[string]any{
-		"report_id": "vuln-0001", "status": "disproven", "reason": "reproduced as benign echo, not injection",
 	})
 	finish := capReg.scanHandlers["finish_scan"]
 	_ = finish(&hostCall{params: map[string]any{"executive_summary": "golden run"}, caller: "golden"}, bound)
@@ -99,6 +95,11 @@ func TestReportGoldenScenario(t *testing.T) {
 		}
 		if err != nil {
 			t.Fatalf("scenario %s: %v", name, err)
+		}
+		if os.Getenv("ZORO_UPDATE_GOLDEN") == "1" {
+			if err := os.WriteFile(filepath.Join("testdata", name+".golden"), got, 0o644); err != nil {
+				t.Fatalf("update golden %s: %v", name, err)
+			}
 		}
 		if strings.HasSuffix(name, ".json") {
 			if normalizeJSON(t, got) != normalizeJSON(t, golden) {

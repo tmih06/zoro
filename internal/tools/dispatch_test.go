@@ -38,16 +38,8 @@ func TestRegistrationGolden(t *testing.T) {
 		t.Fatalf("registration order mismatch:\n got %v\nwant %v", r.order, ZoroToolNames)
 	}
 	wantGated := map[string]bool{
-		"create_note": true, "list_notes": true, "get_note": true, "update_note": true, "delete_note": true,
-		"record_coverage": true, "update_coverage": true, "list_coverage": true,
-		"get_threat_model": true, "save_threat_model": true, "amend_threat_model": true,
 		"create_vulnerability_report": true, "create_dependency_report": true,
-		"update_vulnerability_report": true, "list_reports": true, "get_report": true, "disprove_report": true,
-		"record_artifact": true, "list_artifacts": true, "record_attack_hop": true, "get_attack_path": true,
-		"update_plan": true, "get_plan": true, "finish_scan": true,
-		"record_candidate": true, "submit_verdict": true, "record_signal": true, "list_signals": true,
-		"ack_signal": true, "record_degradation": true, "list_degradation": true,
-		"register_egress": true, "list_egress": true,
+		"finish_scan": true, "register_egress": true,
 	}
 	gotGated := map[string]bool{}
 	for name, g := range r.gated {
@@ -60,9 +52,9 @@ func TestRegistrationGolden(t *testing.T) {
 	}
 	// Spot-check schemas byte-shape: required fields survive registration.
 	for tool, wantReq := range map[string][]string{
-		"create_note":      {"title", "content"},
-		"finish_scan":      {"executive_summary"},
-		"record_candidate": {"class", "witness"},
+		"start_scan":      {"target"},
+		"finish_scan":     {"executive_summary"},
+		"register_egress": {"hosts", "purpose"},
 	} {
 		schema := r.schemas[tool]
 		reqRaw := schema["required"]
@@ -88,21 +80,20 @@ func TestHandlerViaHostCall(t *testing.T) {
 	capReg := &handlerCapture{handlers: map[string]Handler{}, scanHandlers: map[string]ScanHandler{}}
 	registerAll(capReg, newScriptedExecutor())
 
-	create := capReg.scanHandlers["create_note"]
-	if create == nil {
-		t.Fatal("create_note scan handler not captured")
+	register := capReg.scanHandlers["register_egress"]
+	if register == nil {
+		t.Fatal("register_egress scan handler not captured")
 	}
-	out := create(&hostCall{params: map[string]any{"title": "n1", "content": "hello"}, caller: "tester"}, bound)
+	out := register(&hostCall{params: map[string]any{"hosts": []any{"1.1.1.1"}, "purpose": "test egress"}, caller: "tester"}, bound)
 	var m map[string]any
 	if err := json.Unmarshal([]byte(out), &m); err != nil {
-		t.Fatalf("create_note output: %v (%s)", err, out)
+		t.Fatalf("register_egress output: %v (%s)", err, out)
 	}
-	if m["success"] != true || m["note_id"] == nil {
-		t.Fatalf("create_note = %v", m)
+	if m["success"] != true {
+		t.Fatalf("register_egress = %v", m)
 	}
-	// Gated handler with the bound store sees the note the handler wrote.
-	if notes := bound.ListNotes(); len(notes) != 1 || notes[0].Agent != "tester" {
-		t.Fatalf("notes = %+v", notes)
+	if egress := bound.ListEgress(); len(egress) != 1 || egress[0].Agent != "tester" {
+		t.Fatalf("egress = %+v", egress)
 	}
 	// Non-gated handler through the same capture.
 	totp := capReg.handlers["totp"]
@@ -143,7 +134,7 @@ func TestStartScanIsExplicitAndRootOnly(t *testing.T) {
 }
 
 func TestZoroToolDefinitionDeferred(t *testing.T) {
-	def := zoroToolDefinition("create_note", "Create Note", "desc", sdk.Schema{}, true, func(c Call, _ *store.Scan) string { return "ok" })
+	def := zoroToolDefinition("finish_scan", "Finish Scan", "desc", sdk.Schema{}, true, func(c Call, _ *store.Scan) string { return "ok" })
 	if def.Exposure != sdk.ToolExposureDeferred {
 		t.Fatalf("exposure = %q", def.Exposure)
 	}

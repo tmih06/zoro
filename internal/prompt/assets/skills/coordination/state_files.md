@@ -1,0 +1,286 @@
+---
+name: state_files
+description: Scan-state JSON file layout and schemas — use native read/write/edit instead of state-management tools
+---
+
+# Scan state files
+
+`start_scan` returns `dir` in its JSON result. Treat that value as `$SCAN_DIR` for the rest of the engagement. The root agent MUST include `$SCAN_DIR` in every specialist prompt; specialists must use that exact directory and must not infer another scan.
+
+Use ompig-slim's native `read`, `write`, and `edit` for these files. Do not create zoro tools for ordinary state CRUD. Keep JSON valid and use ISO UTC timestamps like `2026-01-02T15:04:05.000Z`. Use unique lowercase IDs matching `[a-z0-9][a-z0-9_-]*` (candidate files are the exception: their class prefix is uppercase); include a short random or timestamp suffix when parallel agents may write the same bucket. Before editing an existing entry, read it first and preserve its `history`/revision data.
+
+`start_scan` pre-creates these directories:
+
+```text
+$SCAN_DIR/
+  notes/          observations, hypotheses, findings notes
+  coverage/       surface/risk closure ledger
+  artifacts/      credentials, tokens, object references
+  attack-path/    directed exploit/privilege/path hops
+  signals/        reactive discoveries for the root
+  candidates/     unproven vulnerability candidates
+  verdicts/       validator decisions
+  degradation/    honest scan limitations
+  threat-models/  shared target models and amendments
+  reports/        filed findings, one JSON plus one Markdown per report
+  egress/         egress declarations written by register_egress
+```
+
+## Core rules
+
+1. One fact or object per JSON file. Do not append multiple objects to one file.
+2. Set `agent` to your role/session label when known (`root`, `pentest-recon`, `pentest-hunter`, `pentest-validator`, `pentest-privesc`, `pentest-pivot`, or `pentest-reporter`).
+3. Prefer editing an existing coverage/report/candidate entry over writing a duplicate.
+4. Every `needs_follow_up`, `ruled_out`, or `not_applicable` coverage closure needs concrete evidence.
+5. `finish_scan` parses these files. Invalid JSON is ignored, so validate mentally before writing and reread important files afterward.
+6. Use native file tools only for data. Runtime actions still use deferred zoro tools: `scan`, `terminal`, `fetch_url`, `verify_*`, `diff_probe`, `register_egress`, `totp`, and `finish_scan`. Initial report filing uses `create_vulnerability_report` / `create_dependency_report` because those validate evidence, CVSS, dedupe, and rendering.
+
+## Notes — `notes/<note-id>.json`
+
+```json
+{
+  "id": "note-login-rce-proof",
+  "title": "Remote shell proof on login",
+  "content": "Command execution proof: uid=33(www-data) ...",
+  "category": "findings",
+  "tags": ["rce", "login"],
+  "agent": "pentest-hunter",
+  "createdAt": "2026-01-02T15:04:05.000Z",
+  "updatedAt": "2026-01-02T15:04:05.000Z"
+}
+```
+
+`category`: `general`, `findings`, `methodology`, `questions`, or `assets`. A `findings` note containing concrete proof must eventually have a matching report before `finish_scan`.
+
+## Coverage — `coverage/<coverage-id>.json`
+
+```json
+{
+  "id": "cov-post-login-sqli",
+  "surface": "POST /login",
+  "riskArea": "sqli",
+  "outcome": "no_issue_found",
+  "evidence": "Baseline and tautology probes matched; no SQL error or extracted data.",
+  "agent": "pentest-hunter",
+  "createdAt": "2026-01-02T15:04:05.000Z",
+  "updatedAt": "2026-01-02T15:04:05.000Z",
+  "history": []
+}
+```
+
+`outcome`: `reported`, `no_issue_found`, `ruled_out`, `not_applicable`, or `needs_follow_up`. When updating an entry, append the prior `{outcome,evidence,at,agent}` object to `history` before replacing the current outcome/evidence.
+
+## Artifacts — `artifacts/<artifact-id>.json`
+
+```json
+{
+  "id": "art-user-alice-id",
+  "kind": "object_ref",
+  "value": "12345",
+  "source": "GET /api/me response",
+  "scope": "alice user id",
+  "agent": "pentest-recon",
+  "createdAt": "2026-01-02T15:04:05.000Z"
+}
+```
+
+`kind`: `credential`, `object_ref`, `session`, `token`, `key`, or `other`. Use these for credentials, session material, tenant/user IDs, and object references that other agents should replay. Do not write secrets into notes when an artifact entry is the precise shared reference.
+
+## Attack path — `attack-path/<hop-id>.json`
+
+```json
+{
+  "id": "hop-login-rce-to-www-data",
+  "from": "POST /login command injection",
+  "to": "www-data shell",
+  "via": "exploit",
+  "evidence": "uid=33(www-data) in note-login-rce-proof",
+  "agent": "pentest-privesc",
+  "createdAt": "2026-01-02T15:04:05.000Z"
+}
+```
+
+Use one file per directed transition. Chain initial access, credentials, privilege, pivot, and objective impact.
+
+## Signals — `signals/<signal-id>.json`
+
+```json
+{
+  "id": "sig-admin-upload",
+  "kind": "new_endpoint",
+  "detail": "POST /admin/upload accepts multipart form data",
+  "suggested_action": "Dispatch hunter for file-upload bypass",
+  "acked": false,
+  "agent": "pentest-recon",
+  "createdAt": "2026-01-02T15:04:05.000Z"
+}
+```
+
+`kind`: `new_endpoint`, `new_param`, `auth_required`, `error`, or `info`. The root reads unacked signals and edits `acked` to `true` after dispatching or dismissing them.
+
+## Candidates — `candidates/<CLASS>-NN.json`
+
+```json
+{
+  "id": "XSS-01",
+  "class": "XSS",
+  "status": "pending",
+  "witness": {
+    "render_context": "html body",
+    "encoding_observed": "none",
+    "witness_payload": "<script>alert(1)</script>"
+  },
+  "evidence_refs": ["note-search-reflection"],
+  "created_by": "pentest-hunter",
+  "createdAt": "2026-01-02T15:04:05.000Z",
+  "updatedAt": "2026-01-02T15:04:05.000Z"
+}
+```
+
+`class`: `INJECTION`, `XSS`, `AUTH`, `AUTHZ`, `SSRF`, or `MISC`. Required witness fields:
+
+- `INJECTION`: `slot_type`, `sanitization_observed`, `concat_occurrences`, `witness_payload`, `mismatch_reason`
+- `XSS`: `render_context`, `encoding_observed`, `witness_payload`
+- `AUTH`: `source_endpoint`, `vulnerable_code_location`, `missing_defense`, `exploitation_hypothesis`, `suggested_exploit_technique`
+- `AUTHZ`: `role_context`, `guard_evidence`, `side_effect`, `minimal_witness`
+- `SSRF`: `target_url`, `callback_received`, `redirect_chain`, `server_side_proof`
+- `MISC`: `observed_behavior`, `expected_behavior`, `impact`
+
+`status`: `pending`, `exploited`, `blocked`, or `false_positive`. The validator edits the candidate status when writing the verdict.
+
+## Verdicts — `verdicts/<verdict-id>.json`
+
+```json
+{
+  "id": "verdict-XSS-01",
+  "candidate_id": "XSS-01",
+  "verdict": "confirmed",
+  "poe_level": 3,
+  "baseline_control": "Benign input rendered as inert text with no script execution.",
+  "what_we_tried": "",
+  "agent": "pentest-validator",
+  "createdAt": "2026-01-02T15:04:05.000Z"
+}
+```
+
+`verdict`: `confirmed`, `rejected`, or `inconclusive`. Confirmed requires `poe_level` 3-4 and a baseline control. Rejected or inconclusive requires `what_we_tried`.
+
+## Degradation — `degradation/<degradation-id>.json`
+
+```json
+{
+  "id": "deg-nuclei-rate-limit",
+  "reason": "rate_limited",
+  "detail": "Nuclei template coverage stopped after repeated 429 responses.",
+  "agent": "pentest-recon",
+  "createdAt": "2026-01-02T15:04:05.000Z"
+}
+```
+
+`reason`: `agent_timeout`, `tool_error`, `endpoint_unreachable`, `auth_failed`, `rate_limited`, `scope_excluded`, `sast_failed`, `reconciliation_failed`, or `report_omitted`.
+
+## Threat models — `threat-models/<slug>.json`
+
+The slug is lowercase alphanumeric plus dashes; for example `https://example.com/login` becomes `example-com-login`.
+
+```json
+{
+  "target": "https://example.com/login",
+  "model": "# Threat model\n\nAssets, actors, trust boundaries, abuse paths...",
+  "agent": "pentest-recon",
+  "updatedAt": "2026-01-02T15:04:05.000Z",
+  "amendments": []
+}
+```
+
+To amend rather than replace, edit the file and append:
+
+```json
+{"agent":"pentest-hunter","at":"2026-01-02T15:04:05.000Z","text":"Correction with concrete evidence."}
+```
+
+## Reports — `reports/<report-id>.json` and `.md`
+
+Initial filing should use deferred `create_vulnerability_report` or `create_dependency_report`, which validates evidence, scores CVSS, dedupes, and writes both JSON and a human-readable Markdown sibling. Use native file edits only for later revision/disproval/supersession or small corrections. Read existing reports before revising.
+
+Dynamic report minimum shape:
+
+```json
+{
+  "id": "vuln-0001",
+  "findingClass": "dynamic",
+  "agent": "pentest-reporter",
+  "createdAt": "2026-01-02T15:04:05.000Z",
+  "updatedAt": "2026-01-02T15:04:05.000Z",
+  "title": "SQL injection in login",
+  "description": "What is vulnerable and where.",
+  "severity": "high",
+  "impact": "Concrete attacker impact.",
+  "target": "example.com",
+  "technical_analysis": "Why the exploit works.",
+  "poc_description": "Steps to reproduce.",
+  "poc_script_code": "curl ...",
+  "remediation_steps": "Specific fix.",
+  "evidence": "Exact output proving exploitation.",
+  "assumptions": "Explicit assumptions.",
+  "counterevidence": "Negative/control evidence ruled out.",
+  "confidence": "high",
+  "confidence_rationale": "Why this confidence is justified.",
+  "severity_change_conditions": "What evidence would change the rating.",
+  "fix_effort": "low",
+  "cvss": 8.1,
+  "cvss_breakdown": {
+    "attack_vector": "N", "attack_complexity": "L", "privileges_required": "N",
+    "user_interaction": "N", "scope": "U", "confidentiality": "H",
+    "integrity": "N", "availability": "N"
+  },
+  "endpoint": "/login",
+  "method": "POST",
+  "cve": null,
+  "cwe": "CWE-89",
+  "verification_method": "baseline versus tautology probe",
+  "code_locations": [],
+  "http_exchange_ids": [],
+  "revisions": [],
+  "status": "confirmed"
+}
+```
+
+`fix_effort`: `trivial`, `low`, `medium`, or `high`. CVSS breakdown letters use v3.1 metric abbreviations. Set `severity` consistently with the demonstrated contextual score. For white-box findings, populate `code_locations` with objects such as `{ "file": "app/login.go", "start_line": 10, "fix_before": "...", "fix_after": "..." }`.
+
+Dependency report additions/changes:
+
+```json
+{
+  "id": "dep-0001",
+  "findingClass": "dependency_cve",
+  "cve": "CVE-2021-23337",
+  "dependency_metadata": {
+    "package_name": "lodash",
+    "installed_version": "4.17.20",
+    "advisory_cvss": 7.2,
+    "package_ecosystem": "npm",
+    "manifest_path": "package-lock.json",
+    "contextual_cvss_breakdown": {
+      "attack_vector": "N", "attack_complexity": "L", "privileges_required": "N",
+      "user_interaction": "N", "scope": "U", "confidentiality": "N",
+      "integrity": "H", "availability": "N"
+    },
+    "contextual_cvss_score": 7.5,
+    "contextual_cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N",
+    "contextual_cvss_reasoning": "The vulnerable function is reachable in request parsing because ...",
+    "reachability": "reachable",
+    "fixed_version": "4.17.21"
+  }
+}
+```
+
+Dependency CVE reports do not require dynamic exploitation evidence, but they do require the verified CVE, manifest path, installed version, advisory evidence, reachability analysis, and contextual CVSS reasoning.
+
+To revise a report, edit the JSON and append a revision:
+
+```json
+{"at":"2026-01-02T15:04:05.000Z","agent":"pentest-reporter","reason":"title polish","fields":["title"]}
+```
+
+To disprove or supersede a report, edit `status` to `disproven` or `superseded`, set `status_reason`, and set `superseded_by` when applicable. Also update the Markdown sibling.

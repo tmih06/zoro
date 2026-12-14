@@ -11,7 +11,7 @@ import (
 
 func TestPromptBuildAndSkills(t *testing.T) {
 	p := BuildSystemPrompt(PromptOptions{})
-	for _, want := range []string{"YOU ARE THE ROOT AGENT", "AUTHORIZED TARGETS:", "start_scan", "deferred `zoro` tool namespace", "new_subagent", "role:\"@pentest-recon\"", "run_in_background:false", "zoro-pentest"} {
+	for _, want := range []string{"YOU ARE THE ROOT AGENT", "AUTHORIZED TARGETS:", "start_scan", "14 deferred runtime/security tools", "new_subagent", "role:\"@pentest-recon\"", "run_in_background:false", "zoro-pentest"} {
 		if !strings.Contains(p, want) {
 			t.Errorf("prompt missing %q", want)
 		}
@@ -19,13 +19,14 @@ func TestPromptBuildAndSkills(t *testing.T) {
 	if strings.Contains(p, "__ZORO_") {
 		t.Fatal("unresolved prompt placeholder")
 	}
-	var foundSQL, foundXSS bool
+	var foundSQL, foundXSS, foundState bool
 	for _, sk := range ListSkills() {
 		foundSQL = foundSQL || sk.Category+"/"+sk.Name == "vulnerabilities/sql_injection"
 		foundXSS = foundXSS || sk.Category+"/"+sk.Name == "vulnerabilities/xss"
+		foundState = foundState || sk.Category+"/"+sk.Name == "coordination/state_files"
 	}
-	if !foundSQL || !foundXSS {
-		t.Fatal("vulnerability references missing from embedded corpus")
+	if !foundSQL || !foundXSS || !foundState {
+		t.Fatal("vulnerability/state references missing from embedded corpus")
 	}
 	if len(ListSkills()) < 75 {
 		t.Fatalf("skill count: %d", len(ListSkills()))

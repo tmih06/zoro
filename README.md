@@ -31,14 +31,15 @@ The image is baked with:
 The remastered extension follows ompig-slim's tool-selection model instead of shadowing it:
 
 - **0 zoro tools are directly declared** when the extension loads. The previous design exposed 47 zoro tools at once.
-- Zoro tools are registered in a deferred `zoro` namespace. They remain callable through `codemode` (`await tools.create_note({ ... })`) and discoverable through `tool_search` when a model wants a narrow direct loadout.
+- Only **14** zoro tools remain, all deferred in a `zoro` namespace. They are callable through `codemode` and discoverable through `tool_search` when a model wants a narrow direct loadout.
+- Scan state is plain JSON under the scan directory returned by `start_scan`. Notes, coverage, artifacts, attack paths, signals, candidates, verdicts, degradations, threat models, and report revisions use native `read`/`write`/`edit` instead of zoro CRUD tools.
 - Native `read`, `bash`, `grep`, `find`, `edit`, `write`, `web_search`, `todo`, `new_subagent`, and `codemode` remain active. Zoro no longer disables them or duplicates them.
-- Measured first-turn system prompt fell from **102,333 chars to 13,988 chars**; the zoro overlay itself is ~4 KB because methodology moved behind the skill index.
+- Measured first-turn system prompt fell from **102,333 chars to 14,440 chars**; the zoro overlay itself is ~5 KB because methodology moved behind the skill index.
 - Measured declared tools fell from **52 to 15**, and all 15 are native/orchestration tools; zoro-specific direct declarations fell from 47 to 0.
-- Specialist delegation now uses ompig-slim v0.3.3 built-ins directly: dynamic `pentest-*` `modelTags` roles, per-role system prompts, `new_subagent`, and `codemode`/`Promise.all` fan-in. Role children receive only seven selected native tools directly; zoro tools auto-activated by ompig-slim are hidden from provider declarations by the SDK's `PrepareLoadout` hook while remaining callable through `codemode`.
-- Methodology is still embedded and complete, but it is installed as one native `zoro-pentest` skill with per-topic references loaded just-in-time.
+- Specialist delegation now uses ompig-slim v0.3.3 built-ins directly: dynamic `pentest-*` `modelTags` roles, per-role system prompts, `new_subagent`, and `codemode`/`Promise.all` fan-in. Role children receive only nine selected native tools directly; zoro tools auto-activated by ompig-slim are hidden from provider declarations by the SDK's `PrepareLoadout` hook while remaining callable through `codemode`.
+- Methodology is still embedded and complete, but it is installed as one native `zoro-pentest` skill with per-topic references loaded just-in-time (including scan-state JSON schemas).
 
-The trade-off is intentional: the model uses one extra `codemode` hop for scan-state tools, while ordinary coding/research work stays on ompig-slim's cheaper native paths and the prompt stays small.
+The trade-off is intentional: runtime/security actions use one extra `codemode` hop, while all ordinary state CRUD stays on ompig-slim's cheaper native file tools and the prompt stays small.
 
 ## Run it
 
@@ -61,33 +62,25 @@ target.example, standard depth
 
 Scan depth selects the matching `scan_modes` reference: `quick`, `standard` (default), `deep`, or `diff` (white-box, scoped to a change). Each turn receives zoro's compact prompt section and the native `zoro-pentest` skill entry; no theme, session name, tool loadout, or scan lifecycle is forced. Session shutdown closes any live scan.
 
-## Deferred zoro tools (43)
+## Deferred zoro tools (14)
 
-These tools supply capabilities ompig-slim does not already have. They are intentionally **not** direct declarations; call them from `codemode` or load a small subset with `tool_search`.
+These are the only custom tools worth the token/search surface: each does runtime work, safety enforcement, deterministic verification, or validated report construction that native file/shell tools cannot replace with a small amount of guidance. They are intentionally **not** direct declarations; call them from `codemode` or load a small subset with `tool_search`.
 
 | Tools | Purpose |
 | --- | --- |
-| `create_note` / `list_notes` / `get_note` / `update_note` / `delete_note` | Shared scan scratchpad |
-| `record_coverage` / `update_coverage` / `list_coverage` | Coverage ledger — what was assessed and how it closed |
-| `record_degradation` / `list_degradation` | Track partial/failed coverage with reason codes |
-| `get_threat_model` / `save_threat_model` / `amend_threat_model` | Shared threat model per target |
-| `create_vulnerability_report` / `create_dependency_report` | File findings (dynamic PoC / pinned-CVE) with claim-consistency gates |
-| `update_vulnerability_report` / `list_reports` / `get_report` / `disprove_report` | Revise, review, retire filed findings |
-| `record_candidate` / `submit_verdict` | Hunter→validator handoff — candidates and PoC verdicts |
-| `record_signal` / `list_signals` / `ack_signal` | Cross-agent signal bus |
-| `record_artifact` / `list_artifacts` | Evidence ledger — credentials, tokens, object refs |
-| `record_attack_hop` / `get_attack_path` | Attack-path graph for chained exploits |
-| `update_plan` / `get_plan` | Shared scan task decomposition (scope-validated) |
-| `start_scan` | Explicitly bind the authorized target/depth and create shared scan state |
+| `start_scan` | Explicitly bind the authorized target/depth and create the shared JSON scan-state workspace |
 | `scan` | Structured nmap/nuclei/recon-sweep wrapper with parsed output |
-| `fetch_url` | SSRF-guarded external-intel fetch; no redirects, injection-sanitized |
+| `create_vulnerability_report` / `create_dependency_report` | File findings with validation, evidence grounding, CVSS scoring, dedupe, and JSON/Markdown rendering |
+| `finish_scan` | Close the scan, enforce completion gates, and write `final-report.json/.md/.sarif` |
 | `terminal` | Persistent interactive shell for stateful tools |
-| `register_egress` / `list_egress` | Declare approved third-party egress endpoints |
-| `totp` | Generate MFA tokens |
+| `fetch_url` | SSRF-guarded external-intel fetch; no redirects, injection-sanitized |
 | `verify_sqli` / `verify_ssti` / `verify_path_traversal` / `verify_timing` / `diff_probe` | Controlled exploit verification using baseline-vs-probe differentials |
-| `finish_scan` | Close the scan, write `final-report.json/.md/.sarif` |
+| `register_egress` | Runtime guard declaration for approved third-party egress endpoints |
+| `totp` | Generate MFA tokens |
 
-Removed duplicates/dead weight: `think`, `thought`, `load_skill`, `python`, `login_and_save_session`, the `/zoro` command, and the activation/mode lifecycle. Native reasoning, skills, shell execution, and login-via-curl already cover those paths. `fetch_url` remains because ompig-slim's URL-capable `read` cannot enforce zoro's no-redirect SSRF policy; zoro blocks the `read` URL branch and routes URL content through this guarded tool instead.
+Everything else is native file state: `notes/`, `coverage/`, `artifacts/`, `attack-path/`, `signals/`, `candidates/`, `verdicts/`, `degradation/`, `threat-models/`, report revisions/disprovals, and `plan.json` are ordinary JSON under the scan directory and are handled with `read`/`write`/`edit`. `references/coordination/state_files.md` documents the schemas just-in-time.
+
+Removed duplicates/dead weight: `think`, `thought`, `load_skill`, `python`, `login_and_save_session`, the `/zoro` command, the activation/mode lifecycle, and all file/state CRUD wrappers. Native reasoning, skills, shell execution, file edits, and login-via-curl already cover those paths. `fetch_url` remains because ompig-slim's URL-capable `read` cannot enforce zoro's no-redirect SSRF policy; zoro blocks the `read` URL branch and routes URL content through this guarded tool instead.
 
 ## Agents
 
@@ -111,7 +104,7 @@ return await tools.new_subagent({
   prompt: "Recon target.example",
   description: "Map attack surface",
   role: "@pentest-recon",
-  tool: ["bash", "read", "grep", "find", "web_search", "todo", "codemode"],
+  tool: ["bash", "read", "write", "edit", "grep", "find", "web_search", "todo", "codemode"],
   run_in_background: false,
 });
 ```
@@ -122,7 +115,7 @@ The role prompt declares the small role-specific zoro tool set. ompig-slim curre
 
 ## Skills
 
-80 methodology references remain embedded under `assets/skills/`: scan modes, reconnaissance, vulnerability classes, analysis, coordination, custom workflows, frameworks, protocols, technologies, cloud, and tooling.
+81 methodology references remain embedded under `assets/skills/`: scan modes, reconnaissance, vulnerability classes, analysis, coordination, custom workflows, frameworks, protocols, technologies, cloud, and tooling.
 
 At runtime they are materialized as one ompig-slim-native skill and contributed through ompig-slim's `resources_discover` extension point (so child agents inherit the same skill entry):
 
@@ -131,7 +124,7 @@ At runtime they are materialized as one ompig-slim-native skill and contributed 
 ~/.pi/agent/skills/zoro-pentest/references/<category>/<name>.md
 ```
 
-`SKILL.md` is only an index and operating discipline. Agents read just the reference matching the immediate scan mode, vulnerability class, protocol, framework, or tool. This preserves the methodology corpus without putting it in every prompt.
+`SKILL.md` is only an index and operating discipline. Agents read just the reference matching the immediate scan mode, vulnerability class, protocol, framework, tool, or state file. This preserves the methodology corpus without putting it in every prompt.
 
 ## Scan state & reports
 
@@ -163,7 +156,7 @@ sandbox/                tools-apt.txt / tools-pip.txt / tempmail.py
 cmd/zoro/               standalone extension binary
 zoro/                   plugin assembly: Extension factory and host adapter
 internal/
-  tools/                43 deferred tool handlers over the dispatch seam
+  tools/                14 deferred runtime/security tool handlers over the dispatch seam
   store/                .zoro store lifecycle + bound Scan handle
   report/               typed report module, validation, transitions, renderers, CVSS/CWE
   scope/                host-scope policy module

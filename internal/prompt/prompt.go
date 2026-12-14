@@ -262,8 +262,9 @@ Core defaults:
 - Prove findings with reproducible evidence and a baseline where applicable.
 - Record negative/partial coverage as well as findings.
 - Use native ompig-slim tools for ordinary shell, file, search, and web work;
-  use deferred zoro tools only for shared scan state, verification, scan
-  execution, and final reporting.
+  scan state is plain JSON under the returned scan dir. Deferred zoro tools are
+  only for scan execution/lifecycle, safe fetch, verification probes,
+  validated report creation, egress declarations, persistent terminals, and TOTP.
 
 Reference index:
 %s

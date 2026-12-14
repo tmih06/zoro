@@ -54,9 +54,9 @@ Pin one with `--backend <name>` when you need a specific provider (e.g.
    Or `tempmail otp` to get only the links/codes.
 4. Follow the verification link (curl GET) or submit the OTP code.
 5. Log in on the target; capture cookies/tokens.
-6. `record_artifact` the credential set (email + password + session token) so
+6. Write the credential set (email + password + session token) as artifact JSON so
    hunters can replay it for authenticated testing and BOLA/IDOR sweeps.
-7. Save cookies/session tokens under /tmp/zoro-scratch and record them with `record_artifact` so downstream agents can reuse the session.
+7. Save cookies/session tokens under /tmp/zoro-scratch and write them as artifact JSON so downstream agents can reuse the session.
 8. `tempmail delete` when done (mail.tm only; driftz/tempmail.lol auto-expire).
 
 ## Password reset testing

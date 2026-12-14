@@ -10,7 +10,7 @@
   "confidence": "high",
   "confidence_rationale": null,
   "counterevidence": "none: baseline differs",
-  "createdAt": "2026-12-11T03:04:22.295Z",
+  "createdAt": "2026-01-01T00:00:00.000Z",
   "cve": null,
   "cvss": 7.5,
   "cvss_breakdown": {
@@ -38,31 +38,12 @@
   "poc_description": "pd",
   "poc_script_code": "curl x",
   "remediation_steps": "fix it",
-  "revisions": [
-    {
-      "agent": "golden",
-      "at": "2026-12-11T03:04:22.295Z",
-      "fields": [
-        "title"
-      ],
-      "reason": "title polish"
-    },
-    {
-      "agent": "golden",
-      "at": "2026-12-11T03:04:22.296Z",
-      "fields": [
-        "status"
-      ],
-      "reason": "status→disproven: reproduced as benign echo, not injection"
-    }
-  ],
+  "revisions": [],
   "severity": "high",
   "severity_change_conditions": "drop if patched",
-  "status": "disproven",
-  "status_reason": "reproduced as benign echo, not injection",
   "target": "example.com",
   "technical_analysis": "ta",
-  "title": "SQL injection in login form",
-  "updatedAt": "2026-12-11T03:04:22.296Z",
+  "title": "SQLi in login",
+  "updatedAt": "2026-01-01T00:00:00.000Z",
   "verification_method": null
 }

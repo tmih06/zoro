@@ -64,5 +64,5 @@ A timeout kills the process, not the discoveries. Always:
 1. Never run the identical failing command a third time — change a parameter or change the tool.
 2. Two failures from the same tool family → switch families, not flags.
 3. Bound every network command: `timeout -k 5s <N>s <cmd>` plus the tool's own timeout flag.
-4. A WAF block on one tool is a signal about the *target*, not the tool — record it (`create_note`) for the next agent.
+4. A WAF block on one tool is a signal about the *target*, not the tool — write it as a note JSON file for the next agent.
 5. Verify a suspicious zero with a known-good probe (request a path you know exists) before recording `no_issue_found`.

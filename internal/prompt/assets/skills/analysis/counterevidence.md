@@ -33,8 +33,8 @@ that sentence, you are not in `ruled_out`.
 **3. `open_proof_gap`** — the candidate is plausible, you could not
 confirm it, and you also could not name a control that rules it out. This
 is a legitimate, expected outcome. Record it with
-`record_coverage(outcome="needs_follow_up")`, carry it up in
-`agent_finish(open_items=[...])`, and reflect it in `counterevidence` /
+a coverage JSON entry with `outcome="needs_follow_up"`, carry it up in
+the final scan follow-ups, and reflect it in `counterevidence` /
 `confidence_rationale` if you file a related report. Do **not** convert
 it to `ruled_out` to tidy up your worklist.
 
@@ -100,7 +100,7 @@ do not delete it.
 ## Recording Closure
 
 Closure is only useful if it is written down. Every surface you assess
-gets a `record_coverage` entry:
+gets a coverage JSON entry:
 
 - `confirmed` → outcome `reported`, once the report is filed.
 - `ruled_out` → outcome `ruled_out`, with the named control in
@@ -118,7 +118,7 @@ from an unvisited one.
 Closure is not permanent. The ledger is shared across every agent, and
 a surface someone left at `needs_follow_up` is an invitation: if you
 had the credentials, the running service, or the reachability proof
-they lacked, move their entry with `update_coverage` rather than
+they lacked, edit their coverage JSON entry rather than
 recording a parallel one. This runs both ways — a `ruled_out` whose
 named control does not cover the path you just found goes back to
 `reported` or `needs_follow_up`, with what changed in `evidence`. The

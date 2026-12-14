@@ -15,7 +15,7 @@ Hunters grade their own homework if you let them. After every hunter wave, spawn
 
 ## What the Critic Checks
 
-Audit the ledger (`list_coverage`) against the threat model and discovered surface. Flag each of these:
+Audit the ledger (the scan's `coverage/*.json` files) against the threat model and discovered surface. Flag each of these:
 
 1. **Unmapped entry points** — routes, params, or services discovered in recon with no coverage entry at all. Unvisited is indistinguishable from clean unless the ledger says otherwise.
 2. **Unchecked parallel paths** — the same operation reachable through a second transport or route: REST vs GraphQL, web vs API, `/api/v1` vs `/api/v2`, admin alias for a user route. If one path was tested and its sibling was not, that is a gap.
@@ -45,12 +45,12 @@ hunter wave → critic → missing_units/reassign_ids → dispatch fixes → cri
 
 ## Deferred Units
 
-A unit that cannot run (missing credentials, unreachable service, out of scope pending clarification) is recorded with `record_coverage(outcome="needs_follow_up")` and the **specific reason** in evidence. Deferred units are data — they tell the report reader exactly what was not tested and why. A unit silently dropped is a lie by omission.
+A unit that cannot run (missing credentials, unreachable service, out of scope pending clarification) is written as a coverage JSON entry with `outcome="needs_follow_up"` and the **specific reason** in evidence. Deferred units are data — they tell the report reader exactly what was not tested and why. A unit silently dropped is a lie by omission.
 
 ## Rules
 
 1. The critic is always a fresh context — never the hunter that did the work, never the orchestrator that dispatched it.
 2. The critic audits the ledger, not the conversation. If it isn't recorded, it didn't happen.
-3. Reassign beats duplicate: fix a wrong entry with `update_coverage` rather than recording a parallel one.
+3. Reassign beats duplicate: edit the wrong coverage JSON entry rather than recording a parallel one.
 4. A clean pass is the only exit — "good enough" is a deferred unit list with reasons.
 5. Quick mode is one wave + one critic; the critic's gap list goes straight into the report's coverage section.

@@ -3,11 +3,46 @@
   "runs": [
     {
       "properties": {
-        "scan_id": "scan-mxiejx1y-240233",
+        "scan_id": "scan-golden-000000",
         "scan_mode": "quick",
         "target": "example.com"
       },
       "results": [
+        {
+          "level": "error",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "app/login.go"
+                },
+                "region": {
+                  "startLine": 10
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "**SQLi in login** (HIGH, CVSS 7.5)\n\ndesc\n\nEvidence: union select password hash extracted"
+          },
+          "partialFingerprints": {
+            "scan/reportId": "vuln-0001",
+            "scan/title": "sqli in login"
+          },
+          "properties": {
+            "confidence": "high",
+            "cvss": 7.5,
+            "security-severity": "7.5",
+            "severity": "high",
+            "tags": [
+              "security",
+              "A03",
+              "CWE-89"
+            ],
+            "verification_method": null
+          },
+          "ruleId": "CWE-89"
+        },
         {
           "level": "error",
           "locations": [
@@ -99,6 +134,16 @@
           "name": "pentest-scan",
           "rules": [
             {
+              "id": "CWE-89",
+              "name": "SQLi in login",
+              "properties": {
+                "tags": [
+                  "security",
+                  "CWE-89"
+                ]
+              }
+            },
+            {
               "id": "A04",
               "name": "CVE in lodash",
               "properties": {
@@ -108,7 +153,7 @@
               }
             }
           ],
-          "version": "0.1.0"
+          "version": "0.3.3-beta.776-zoro.1"
         }
       }
     }
