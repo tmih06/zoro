@@ -10,7 +10,7 @@
 #   make build     build the standalone extension binary -> bin/zoro
 #   make validate  ompig-slim install --validate-only on source + binary
 #                  (needs OMPIG_SLIM_BIN or ./bin/ompig-slim)
-#   make smoke     fake-model E2E: /zoro activation, guard, finish_scan gate
+#   make smoke     fake-model E2E: session-start mode, guard, finish_scan gate
 #                  (needs OMPIG_SLIM_BIN or ./bin/ompig-slim)
 #   make image     docker build -t zoro:latest .
 #   make run       ./run.sh

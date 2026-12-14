@@ -1,10 +1,11 @@
 package mode
 
-// Mode module — owns pentest-mode activation lifecycle behind one interface:
-// activate/deactivate/prompt-inject/guard. One registry keyed by canonical
-// scope (child sessions resolve to their owner's key via ResolveScope), so
-// every factory instance and entry point reads the same answer. The host
-// adapter in zoro.go performs effects (theme, tools, status) from snapshots.
+// Mode module — owns the pentest session lifecycle behind one interface:
+// activate/deactivate/prompt-inject/guard. Loading the extension activates
+// the owning session; one registry keyed by canonical scope (child sessions
+// resolve to their owner's key via ResolveScope) lets copied tools read the
+// same answer. The host adapter in zoro.go performs effects (theme, tools,
+// status) from snapshots.
 
 import (
 	"fmt"
@@ -184,7 +185,7 @@ func (m *Mode) AbortScanStart(sc session.SessionScope) {
 func (m *Mode) Guard(b session.BoundScope, toolName string, input map[string]any) (bool, string) {
 	_, active := m.Lookup(b.Scope)
 	if zoroToolSet[toolName] && !active {
-		return true, "Pentest mode is off. Run /zoro to activate the scan tools."
+		return true, "Pentest mode is not active for this session yet."
 	}
 	if !active {
 		return false, ""

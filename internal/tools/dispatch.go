@@ -89,7 +89,7 @@ func zoroToolDefinition(name, label, desc string, schema sdk.Schema, needsScan b
 		Execute: func(ctx sdk.Context, params map[string]any) (any, error) {
 			c := bindCall(ctx, params)
 			if needsScan && c.scan == nil {
-				return c.Fail("No active scan. Activate pentest mode first."), nil
+				return c.Fail("No active scan is bound to this session."), nil
 			}
 			return run(c, c.scan), nil
 		},

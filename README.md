@@ -2,7 +2,7 @@
 
 Adversarial security-testing mode for [ompig-slim](https://github.com/tmih06/ompig-slim) — a Go-native PiG extension plugin, container-first.
 
-`/zoro` turns ompig-slim into an autonomous authorized-pentest harness **without replacing it**. Native ompig-slim tools stay available; zoro adds a compact prompt overlay, one on-demand methodology skill, native specialist roles, shared scan state, verification helpers, reporting gates, and safety guardrails.
+Loading zoro turns ompig-slim into an autonomous authorized-pentest harness **without replacing it** — there is no slash command or separate mode switch. Native ompig-slim tools stay available; zoro adds a compact prompt overlay, one on-demand methodology skill, native specialist roles, shared scan state, verification helpers, reporting gates, and safety guardrails.
 
 > **Authorized use only.** This plugin runs real offensive tooling (nmap, sqlmap, nuclei, hydra, …) against the target you name. Point it at systems you own or have written permission to test.
 
@@ -16,7 +16,7 @@ host                                  zoro:latest container
 ./run.sh  ──docker run -it──►  ompig-slim (pinned v0.3.3-beta.776, baked)
   mounts $PWD at /workspace      zoro plugin (Go, pre-installed)
   ~/.pi in zoro-home volume      pentest toolchain (nmap, nuclei, …)
-                                 /zoro <target>  →  scan starts here
+                                 first prompt → scan starts here
 ```
 
 The image is baked with:
@@ -30,7 +30,7 @@ The image is baked with:
 
 The remastered extension follows ompig-slim's tool-selection model instead of shadowing it:
 
-- **0 zoro tools are directly declared** when `/zoro` activates. The previous design exposed 47 zoro tools at once.
+- **0 zoro tools are directly declared** when the extension loads. The previous design exposed 47 zoro tools at once.
 - Zoro tools are registered in a deferred `zoro` namespace. They remain callable through `codemode` (`await tools.create_note({ ... })`) and discoverable through `tool_search` when a model wants a narrow direct loadout.
 - Native `read`, `bash`, `grep`, `find`, `edit`, `write`, `web_search`, `todo`, `new_subagent`, and `codemode` remain active. Zoro no longer disables them or duplicates them.
 - Measured first-turn system prompt fell from **102,333 chars to 13,988 chars**; the zoro overlay itself is ~4 KB because methodology moved behind the skill index.
@@ -53,17 +53,15 @@ Your current directory is bind-mounted at `/workspace` — treat it as the read-
 
 If a newer image has been published to GHCR since you last pulled, `run.sh` compares digests at startup and asks before pulling it. Set `ZORO_NO_UPDATE_CHECK=1` to skip the check, or `./run.sh --build` to force a local build from this checkout.
 
-Then, inside ompig-slim:
+When ompig-slim opens, zoro is already pentest mode. Your first message names the target and depth and starts the scan:
 
 ```
-/zoro <target> [depth]   # start scanning immediately
-/zoro                    # toggle on — target named in next message
-/zoro                    # toggle off
+target.example, standard depth
 ```
 
 Scan depth selects the matching `scan_modes` reference: `quick`, `standard` (default), `deep`, or `diff` (white-box, scoped to a change).
 
-On activation zoro adds its compact prompt section, exposes the `zoro-pentest` skill, activates `codemode`/`tool_search` if needed, switches to the `pentest-red` theme, shows a `◆ ZORO v<version>` status segment, and names the session `pentest: <target>`. The first prompt after activation becomes the scan target; an interrupted scan resumes in place.
+At session start zoro adds its compact prompt section, exposes the `zoro-pentest` skill, activates `codemode`/`tool_search` if needed, switches to the `pentest-red` theme, shows a `◆ ZORO v<version>` status segment, and names the session `pentest: <target>`. The first prompt becomes the scan target; an interrupted scan resumes in place.
 
 ## Deferred zoro tools (42)
 
@@ -154,7 +152,7 @@ scans/<scanId>/
 
 ## Guardrails
 
-Pentest mode still blocks zoro tools while inactive, destructive shell commands, out-of-scope egress, and the unsafe native `read` URL branch. Unlike the old design, it does **not** block native ompig-slim file/search/edit/web tools generally; zoro is an overlay over the host harness, not a replacement for it.
+Pentest mode blocks destructive shell commands, out-of-scope egress, and the unsafe native `read` URL branch. Unlike the old design, it does **not** block native ompig-slim file/search/edit/web tools generally; zoro is an overlay over the host harness, not a replacement for it.
 
 ## Layout
 
@@ -164,7 +162,7 @@ Dockerfile              multi-stage bake: ompig-slim@v0.3.3-beta.776 + zoro + pe
 docker/                 zoro-entrypoint.sh
 sandbox/                tools-apt.txt / tools-pip.txt / tempmail.py
 cmd/zoro/               standalone extension binary
-zoro/                   plugin assembly: Extension factory, /zoro toggle, host adapter
+zoro/                   plugin assembly: Extension factory and host adapter
 internal/
   mode/                 activation lifecycle module
   tools/                42 deferred tool handlers over the dispatch seam
@@ -221,7 +219,7 @@ scripts/bump-ompig.sh v0.4.0 0.4.0-zoro.1
 - **No Docker routing layer.** Execution is direct; the container created by `run.sh` is the boundary.
 - **ompig-slim remains the tool owner.** Zoro customizes behavior through extension points rather than replacing the base prompt, native tools, native skill system, or ordinary shell/file/web workflows.
 - **State root `.zoro/`**, scratch `/tmp/zoro-scratch`, target mount `/workspace`.
-- **Theme restore on deactivate is dropped** because the SDK exposes no current-theme getter.
+- **Theme restore on session shutdown is dropped** because the SDK exposes no current-theme getter.
 - **Metrics** come from parsing ompig-slim JSONL transcripts.
 - **`NormalizePath`** applies UUID/OID segment rules before the numeric rule.
 - **`BoundOutput`** keeps timeout/binary evidence rules.

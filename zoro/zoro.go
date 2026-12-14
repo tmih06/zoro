@@ -3,15 +3,15 @@ package zoro
 // Zoro — adversarial security-testing mode for ompig-slim: a Go-native
 // PiG extension plugin.
 //
-// `/zoro` toggles pentest mode on/off. There is no Docker
-// routing layer: the whole engagement runs inside one zoro container image
-// (ompig-slim + this plugin + the pentest toolchain baked together), so
-// bash/terminal execute directly where the agent already lives. On
-// activation a compact pentest section is added to ompig-slim's prompt, the
-// zoro skill bundle is exposed, the pentest-red theme is applied, and the
-// first prompt after activation is captured as the scan target. Zoro tools
-// stay deferred behind codemode/tool_search. Off (or session shutdown) ends
-// the scan; finish_scan keeps the mode on for discussion.
+// Loading the extension is the mode switch: there is no slash command or
+// separate activation step. The whole engagement runs inside one zoro
+// container image (ompig-slim + this plugin + the pentest toolchain baked
+// together), so bash/terminal execute directly where the agent already
+// lives. At session start a compact pentest section is added to ompig-slim's
+// prompt, the zoro skill bundle is exposed, the pentest-red theme is
+// applied, and the first prompt is captured as the scan target. Zoro tools
+// stay deferred behind codemode/tool_search. Session shutdown ends the
+// scan; finish_scan keeps the mode on for discussion.
 //
 // This file is the thin host adapter: activation state lives in mode.go;
 // this file performs host effects (theme, tools, status, notifications)
@@ -58,13 +58,13 @@ func Extension() *sdk.Extension {
 	e := sdk.New("zoro")
 	tools.Register(e, executor.Default())
 
-	handler := func(ctx sdk.Context, args string) error {
-		return z.toggle(ctx, args)
-	}
-	e.Command("zoro", "Toggle pentest security-testing mode (runs inside the zoro container). `/zoro <target> [depth]` starts the scan immediately; bare `/zoro` waits for the target in chat. Off: restores tools and ends the scan.", handler)
-
 	e.OnSessionStart(func(ctx sdk.Context, _ map[string]any) (any, error) {
-		installAssets(session.BindScope(ctx))
+		b := session.BindScope(ctx)
+		installAssets(b)
+		if b.Scope.Child {
+			return nil, nil
+		}
+		z.activate(ctx, b)
 		return nil, nil
 	})
 
@@ -98,8 +98,12 @@ func Extension() *sdk.Extension {
 
 	e.OnSessionShutdown(func(ctx sdk.Context, _ map[string]any) (any, error) {
 		b := session.BindScope(ctx)
-		if snap, ok := z.mode.DeactivateByOwner(b.SessionID, b.Scope.ProjectRoot); ok {
-			z.teardown(ctx, snap, false)
+		snap, ok := z.mode.DeactivateByOwner(b.SessionID, b.Scope.ProjectRoot)
+		if !ok {
+			snap, ok = z.mode.DeactivateByScope(b.Scope)
+		}
+		if ok {
+			z.teardown(ctx, snap)
 		}
 		return nil, nil
 	})
@@ -107,21 +111,9 @@ func Extension() *sdk.Extension {
 	return e
 }
 
-// --- activation / deactivation ----------------------------------------------
+// --- session lifecycle ---------------------------------------------------------
 
-func (z *zoroExt) toggle(ctx sdk.Context, args string) error {
-	b := session.BindScope(ctx)
-	if b.Scope.Child {
-		ctx.Notify("Only the owning session can toggle Pentest mode.", "error")
-		return nil
-	}
-	if _, ok := z.mode.Lookup(b.Scope); ok {
-		return z.deactivate(ctx, true)
-	}
-	return z.activate(ctx, b, strings.TrimSpace(args))
-}
-
-func (z *zoroExt) activate(ctx sdk.Context, b session.BoundScope, target string) error {
+func (z *zoroExt) activate(ctx sdk.Context, b session.BoundScope) {
 	installAssets(b)
 	if ok, _ := ctx.SetTheme("pentest-red"); !ok {
 		ctx.Notify("Theme 'pentest-red' not loaded (continuing without it).", "warning")
@@ -133,46 +125,22 @@ func (z *zoroExt) activate(ctx sdk.Context, b session.BoundScope, target string)
 		preTools = nil
 	}
 	snap, already := z.mode.Activate(b, prompt.BuildSystemPrompt(prompt.PromptOptions{}), preTools)
-	_ = already
 	ctx.SetActiveTools(z.mode.ActiveToolSet(snap.PreTools))
-
 	ctx.SetStatus("zoro_mode", zoroStatusText(0))
-	if target != "" {
-		ctx.Notify("Pentest mode on — starting scan on: "+target, "info")
-		if err := ctx.SendUserMessage(target, "nextTurn"); err != nil {
-			ctx.Notify("Pentest mode on. Name the target in your next message to start the scan.", "warning")
-		}
-	} else {
-		ctx.Notify("Pentest mode on. Name the target and depth (quick / standard / deep) in your next message — the scan starts there. /zoro again to exit.", "info")
+	if !already {
+		ctx.Notify("Pentest mode on. Name the target and depth (quick / standard / deep) in your first message — the scan starts there.", "info")
 	}
-	return nil
-}
-
-func (z *zoroExt) deactivate(ctx sdk.Context, notifyUser bool) error {
-	b := session.BindScope(ctx)
-	snap, ok := z.mode.DeactivateByOwner(b.SessionID, b.Scope.ProjectRoot)
-	if !ok {
-		snap, ok = z.mode.DeactivateByScope(b.Scope)
-	}
-	if !ok {
-		return nil
-	}
-	z.teardown(ctx, snap, notifyUser)
-	return nil
 }
 
 // teardown performs host effects from the STORED activation snapshot (never
 // a re-resolved scope).
-func (z *zoroExt) teardown(ctx sdk.Context, snap mode.ActivationSnapshot, notifyUser bool) {
+func (z *zoroExt) teardown(ctx sdk.Context, snap mode.ActivationSnapshot) {
 	executor.Default().CloseTerminals(snap.Scope.Store.StateRoot())
 	if snap.PreTools != nil {
 		ctx.SetActiveTools(mode.WithoutZoroTools(snap.PreTools))
 	}
 	ctx.ClearStatus("zoro_mode")
 	snap.Scope.Store.EndScan()
-	if notifyUser {
-		ctx.Notify("Pentest mode off.", "info")
-	}
 }
 
 // --- before_agent_start -------------------------------------------------------

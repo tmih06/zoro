@@ -2,7 +2,8 @@
 # zoro — containerized pentest harness: ompig-slim (pinned) + the zoro Go
 # plugin + the full pentest toolchain, baked into one image. The host
 # entrypoint (run.sh) starts this container and attaches you to ompig-slim
-# inside it; nothing runs pentest commands from the host any more.
+# inside it; loading the baked zoro plugin is itself the pentest mode switch,
+# so nothing runs pentest commands from the host and no slash trigger exists.
 #
 # Build:
 #   docker build -t zoro:latest .

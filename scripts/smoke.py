@@ -3,10 +3,11 @@
 
 Usage: smoke.py <ompig-slim-binary> <zoro-extension-binary>
 
-Flow: /zoro activates pentest mode (compact overlay + native ompig-slim
-tools offered, zoro tools deferred), bash runs `id`, the egress guard blocks
-a metadata-IP curl, codemode reaches deferred scan-state/reporting tools,
-finish_scan gates open coverage, and the final report is written.
+Flow: loading zoro activates pentest mode before the first prompt (compact
+overlay + native ompig-slim tools offered, zoro tools deferred), bash runs
+`id`, the egress guard blocks a metadata-IP curl, codemode reaches deferred
+scan-state/reporting tools, finish_scan gates open coverage, and the final
+report is written.
 """
 import http.server
 import json
@@ -21,14 +22,14 @@ import threading
 import time
 
 
-def registered_zoro_tools(binary, zoro_bin):
+def extension_manifest(binary, zoro_bin):
     result = subprocess.run(
         [str(binary), "install", str(zoro_bin), "--validate-only", "--json"],
         check=False, capture_output=True, text=True,
     )
     if result.returncode != 0:
         raise RuntimeError("extension validation failed before smoke: " + result.stderr[-1000:])
-    return set(json.loads(result.stdout).get("tools", []))
+    return json.loads(result.stdout)
 
 
 ZORO_TOOLS = set()
@@ -107,14 +108,14 @@ class ModelServer(http.server.BaseHTTPRequestHandler):
             type(self).offered_count = len(offered)
             type(self).zoro_direct_count = len(offered & ZORO_TOOLS)
             if "YOU ARE THE ROOT AGENT" not in system_text:
-                type(self).failure = "pentest prompt overlay not installed by /zoro"
+                type(self).failure = "pentest prompt overlay not installed at session start"
             if "coding agent running in ompig-slim" not in system_text:
                 type(self).failure = "ompig-slim base prompt was replaced instead of overlaid"
             if "zoro-pentest" not in system_text:
                 type(self).failure = "zoro-pentest native skill missing from prompt"
             for tool in ("read", "bash", "codemode", "tool_search", "new_subagent"):
                 if tool not in offered:
-                    type(self).failure = f"native tool {tool} not offered after /zoro: {sorted(offered)[:20]}"
+                    type(self).failure = f"native tool {tool} not offered in pentest loadout: {sorted(offered)[:20]}"
             if "SubagentWorkflow" in offered:
                 type(self).failure = "legacy SubagentWorkflow is still directly declared"
             subagent = next((t for t in body.get("tools", []) if t["function"]["name"] == "new_subagent"), {})
@@ -244,9 +245,12 @@ class ModelServer(http.server.BaseHTTPRequestHandler):
 def main():
     binary = pathlib.Path(sys.argv[1]).resolve()
     zoro_bin = pathlib.Path(sys.argv[2]).resolve()
-    ZORO_TOOLS.update(registered_zoro_tools(binary, zoro_bin))
+    manifest = extension_manifest(binary, zoro_bin)
+    ZORO_TOOLS.update(manifest.get("tools", []))
     if len(ZORO_TOOLS) != 42:
         raise RuntimeError(f"expected 42 deferred zoro tools from validation, got {len(ZORO_TOOLS)}")
+    if manifest.get("commands"):
+        raise RuntimeError(f"zoro must not register slash commands, got {manifest.get('commands')}")
     with tempfile.TemporaryDirectory(prefix="zoro-smoke-") as directory:
         root = pathlib.Path(directory)
         agent_dir = root / "agent"
@@ -314,15 +318,7 @@ def main():
             if "skill:zoro-pentest" not in "".join(command_lines):
                 raise RuntimeError("resources_discover did not contribute zoro-pentest as a native skill: " + "".join(command_lines)[-2000:])
 
-            send({"type": "prompt", "id": "smoke-zoro", "message": "/zoro target.example"})
-            # Activation may auto-send the target (stage 0). If the model has
-            # not been called shortly after the command disposition, name
-            # the target in a follow-up prompt (the documented bare flow).
-            deadline = time.time() + 20
-            while time.time() < deadline and ModelServer.stage == 0:
-                time.sleep(0.25)
-            if ModelServer.stage == 0:
-                send({"type": "prompt", "id": "smoke-target", "message": "target.example, standard depth"})
+            send({"type": "prompt", "id": "smoke-target", "message": "target.example, standard depth"})
 
             deadline = time.time() + 150
             while time.time() < deadline and ModelServer.stage < 11:
@@ -363,7 +359,7 @@ def main():
             if not ok:
                 raise SystemExit(1)
             print(
-                "zoro smoke: /zoro overlay, native tool retention, tool_search/codemode deferred access, "
+                "zoro smoke: auto pentest overlay, native tool retention, tool_search/codemode deferred access, "
                 "egress guard, finish gate, report filing, native parallel specialist roles, final report: OK "
                 f"(system_prompt={ModelServer.prompt_chars} chars, direct_tools={ModelServer.offered_count}, "
                 f"zoro_direct={ModelServer.zoro_direct_count})"
