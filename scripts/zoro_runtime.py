@@ -269,6 +269,137 @@ def parse_json_lines(output):
     return out
 
 
+# --- persistent interactive terminals (tmux-backed) ---------------------------
+
+TERM_ID_RE = re.compile(r"^zoro-[A-Za-z0-9_-]{1,48}$")
+TERM_STATE_DIR = "/tmp/zoro-terminals"
+
+
+def terminal_id(raw=""):
+    raw = (raw or "").strip()
+    if raw and not raw.startswith("zoro-"):
+        raw = "zoro-" + raw
+    if not raw:
+        raw = "zoro-" + secrets.token_hex(4)
+    if not TERM_ID_RE.match(raw):
+        raise ValueError("terminal id must use letters, digits, underscore, or dash")
+    return raw
+
+
+def tmux(argv, timeout=5):
+    try:
+        p = subprocess.run(["tmux", *argv], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           text=True, errors="replace", timeout=timeout)
+        return p.returncode, p.stdout, p.stderr.strip()
+    except FileNotFoundError:
+        return 127, "", "tmux is not installed in this container"
+    except subprocess.TimeoutExpired:
+        return 124, "", "tmux timed out"
+
+
+def tmux_has_session(session):
+    code, _, _ = tmux(["has-session", "-t", session])
+    return code == 0
+
+
+def terminal_state_path(session):
+    return os.path.join(TERM_STATE_DIR, session + ".out")
+
+
+def terminal_capture(session):
+    code, out, err = tmux(["capture-pane", "-p", "-J", "-t", session, "-S", "-", "-E", "-"])
+    if code != 0:
+        return None, err or "terminal not found"
+    # Capture output contains terminal-width padding and variable trailing blank
+    # rows. Normalizing makes incremental reads stable without hiding content.
+    normalized = "\n".join(line.rstrip() for line in out.rstrip().splitlines())
+    if normalized:
+        normalized += "\n"
+    return normalized, ""
+
+
+def cmd_terminal(a):
+    try:
+        if a.action == "spawn":
+            session = terminal_id(a.session_id)
+            if tmux_has_session(session):
+                return fail("terminal session already exists", session_id=session)
+            code, _, err = tmux(["new-session", "-d", "-s", session, a.command or "bash"])
+            if code != 0:
+                return fail("terminal spawn failed: " + err, session_id=session)
+            os.makedirs(TERM_STATE_DIR, mode=0o700, exist_ok=True)
+            pathlib_write(terminal_state_path(session), "")
+            return emit({"success": True, "session_id": session,
+                         "message": "Session spawned. Use zoro-tool terminal send/read to interact."})
+        session = terminal_id(a.session_id)
+        if a.action == "list":
+            code, out, err = tmux(["list-sessions", "-F", "#{session_name}\t#{session_created}\t#{session_activity}"])
+            if code != 0:
+                if "no server running" in err or "failed to connect" in err:
+                    return emit({"success": True, "sessions": []})
+                return fail("terminal list failed: " + err)
+            rows = []
+            for line in lines(out):
+                parts = line.split("\t")
+                if parts and parts[0].startswith("zoro-"):
+                    rows.append({"id": parts[0], "created_at": parts[1] if len(parts) > 1 else "",
+                                 "last_used": parts[2] if len(parts) > 2 else ""})
+            return emit({"success": True, "sessions": rows})
+        if not tmux_has_session(session):
+            return fail(f"Session '{session}' not found. Use list to see active sessions.", session_id=session)
+        if a.action == "send":
+            if a.input == "":
+                return fail("input is required for send", session_id=session)
+            code, _, err = tmux(["send-keys", "-t", session, "-l", "--", a.input])
+            if code == 0:
+                code, _, err = tmux(["send-keys", "-t", session, "Enter"])
+            if code != 0:
+                return fail("terminal send failed: " + err, session_id=session)
+            return emit({"success": True, "session_id": session, "message": "Input sent"})
+        if a.action == "read":
+            current, err = terminal_capture(session)
+            if current is None:
+                return fail("terminal read failed: " + err, session_id=session)
+            path = terminal_state_path(session)
+            prior = pathlib_read(path)
+            if prior and current.startswith(prior):
+                delta = current[len(prior):]
+            elif prior == current:
+                delta = ""
+            else:
+                delta = current
+            pathlib_write(path, current)
+            return emit({"success": True, "session_id": session, "output": delta or "(no output)"})
+        if a.action == "kill":
+            code, _, err = tmux(["kill-session", "-t", session])
+            if code != 0:
+                return fail("terminal kill failed: " + err, session_id=session)
+            try:
+                os.remove(terminal_state_path(session))
+            except OSError:
+                pass
+            return emit({"success": True, "session_id": session, "message": "Session killed"})
+    except ValueError as e:
+        return fail(str(e))
+    return fail("unknown terminal action")
+
+
+def pathlib_read(path):
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def pathlib_write(path, text):
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+    except OSError:
+        pass
+
+
 def parse_nuclei(output, target):
     out = []
     for line in lines(output):
@@ -373,12 +504,22 @@ def main():
                            default="' OR SLEEP(5)-- -" if name == "verify-timing" else None)
         s.add_argument("--timeout", type=int, default=20 if name == "verify-timing" else 15)
         s.set_defaults(fn=fn)
+    s = sub.add_parser("terminal")
+    s.add_argument("action", choices=["spawn", "send", "read", "kill", "list"])
+    s.add_argument("session_id", nargs="?", default="")
+    s.add_argument("input", nargs="?", default="")
+    s.add_argument("--session-id", dest="session_id_opt", default="")
+    s.add_argument("--command", default="")
+    s.set_defaults(fn=cmd_terminal)
     s = sub.add_parser("totp")
     s.add_argument("secret")
     s.add_argument("--time-step", type=int, default=30)
     s.add_argument("--digits", type=int, default=6)
     s.set_defaults(fn=cmd_totp)
     a = p.parse_args()
+    if getattr(a, "cmd", "") == "terminal":
+        if a.session_id_opt:
+            a.session_id = a.session_id_opt
     return a.fn(a)
 
 

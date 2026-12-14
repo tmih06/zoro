@@ -67,6 +67,7 @@ func TestGuardTable(t *testing.T) {
 	if blocked, _ := guardToolCall(b, "bash", map[string]any{"command": "zoro-tool fetch https://docs.unrelated.example/page; curl https://evil.com"}); !blocked {
 		t.Fatal("chained shell must not inherit the zoro-tool fetch exception")
 	}
+
 }
 
 func TestDangerousCommands(t *testing.T) {

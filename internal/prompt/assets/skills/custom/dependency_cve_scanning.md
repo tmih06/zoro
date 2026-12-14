@@ -1,6 +1,6 @@
 ---
 name: dependency-cve-scanning
-description: Supply-chain / SCA playbook — scan repository lockfiles for known dependency CVEs and report them with create_dependency_report (no dynamic PoC required)
+description: Supply-chain / SCA playbook — scan repository lockfiles for known dependency CVEs and file them as dep-*.json reports (no dynamic PoC required)
 ---
 
 # Dependency / Supply-Chain CVE Scanning (SCA)
@@ -9,8 +9,8 @@ Use this skill on white-box / repository scans to make sure a repository pinning
 **known-vulnerable dependency** is actually reported as a finding, instead of being
 discovered and then silently dropped because it cannot be dynamically exploited.
 
-Known-CVE dependency findings are a first-class deliverable. Report each one with
-the dedicated `create_dependency_report` tool.
+Known-CVE dependency findings are a first-class deliverable. Report each one as a dedicated
+`dep-*.json` dependency report.
 
 ## Why this skill exists
 
@@ -20,7 +20,7 @@ the vulnerable code path may not even be reachable from a running endpoint. The
 normal "no report without a dynamic PoC" rule would suppress it. For these
 findings the proof is the **lockfile entry + scanner output + published
 advisory**, not an exploit script. This is the one explicit exception to the
-dynamic-validation rule, and it exists only for `create_dependency_report`.
+dynamic-validation rule, and it exists only for dependency CVE reports.
 
 ## Scan procedure
 
@@ -79,7 +79,7 @@ For each entry under `.Results[].Vulnerabilities[]` in `trivy-sca.json`, collect
 
 Deduplicate by `(CVE, PkgName, Target)` — the same CVE/package observed in two
 different manifests (e.g. two workspaces of a monorepo) is two findings, one
-per manifest. File one `create_dependency_report` per CVE — do not batch
+per manifest. File one `dep-*.json` report per CVE — do not batch
 multiple CVEs into one report.
 
 ### Attribute transitive CVEs to the direct dependency
@@ -88,7 +88,7 @@ With `--list-all-pkgs`, each `.Results[].Packages[]` entry carries `ID`
 (`name@version`), `Relationship` (`direct` / `indirect`) and `DependsOn` (the
 `ID`s it resolves to). For every vulnerable package that is **indirect**, walk
 the `DependsOn` graph backwards to find the `direct` package(s) whose closure
-contains it, then pass to `create_dependency_report`:
+contains it, then put these fields in `dependency_metadata`:
 
 - `introduced_by` — the direct dependency as `name@version` (e.g.
   `express@4.18.1`). If several direct dependencies pull it in, pick the
@@ -197,33 +197,34 @@ Anti-overclaim rules:
   framework wiring evade static search) — never phrase it as "not exploitable".
 - `reachable_call_path` is reserved for call-graph tools (govulncheck); a
   symbol grep hit is `vulnerable_symbol_used`, no matter how convinced you are.
-- The tool rejects any level other than `unknown` without
+- Do not use any level other than `unknown` without
   `reachability_evidence`.
 
 ### Reachability is a confidence modifier, not a gate
 
 Do NOT suppress or downgrade a known CVE just because you could not prove the
 vulnerable code path is reachable. Report it, set `advisory_cvss` from the
-advisory, record the usage analysis in `reachability`/`reachability_evidence`,
+advisory, record the usage analysis in `dependency_metadata.reachability`/`dependency_metadata.reachability_evidence`,
 and use `assumptions` for anything softer. If you *can* actually trigger the
 vulnerable path or chain it into a dynamic exploit, additionally report that
-as a normal dynamic finding with `create_vulnerability_report` (the standalone
-CVE stays in its own `create_dependency_report`).
+as a normal dynamic `vuln-*.json` report (the standalone
+CVE stays in its own `dep-*.json` report).
 
 ## Reporting
 
-Report each confirmed known CVE with the dedicated `create_dependency_report`
-tool (NOT `create_vulnerability_report` — that tool is for dynamically validated
-findings and rejects empty PoC fields):
+Report each confirmed known CVE as a `dep-*.json` dependency report
+(NOT a `vuln-*.json` report — dynamic reports are for dynamically validated
+findings and require PoC fields):
 
 - Set `cve` to the verified `CVE-YYYY-NNNNN` id (required). If you only have a
   GHSA, look up the mapped CVE; if there is genuinely no CVE, do not report it
-  with this tool.
-- There are no PoC fields — `create_dependency_report` does not take
+  in this report format.
+- There are no PoC fields — dependency reports omit
   `poc_description` / `poc_script_code` / `code_locations`. The proof lives in
   `description` and `technical_analysis` (scanner output + advisory).
-- **Always fill the structured dependency fields** (they power the dedicated
-  dependency-report card; do not leave them only in free-text):
+- **Always fill the structured dependency fields inside `dependency_metadata`**
+  exactly as `references/coordination/state_files.md` shows (they power the
+  dedicated dependency-report card; do not leave them only in free-text):
   - `package_name` — `PkgName` (required).
   - `installed_version` — `InstalledVersion` (required).
   - `package_ecosystem` — normalized ecosystem from `.Results[].Type` (lowercased,
@@ -232,7 +233,7 @@ findings and rejects empty PoC fields):
   - `manifest_path` — the repo-relative `Target` lockfile/manifest path
     (required). Strip any scan-workspace or repo checkout directory prefix so
     the path is relative to the repository root (e.g. `package-lock.json`,
-    `services/api/pom.xml`); the tool rejects absolute paths and `..` segments.
+    `services/api/pom.xml`); use a relative path, never an absolute path or `..` segments.
     This binds the finding to the exact file so remediation can target the
     right repository.
 - Reference the repo-relative `Target` lockfile path in `description` /
@@ -243,16 +244,16 @@ findings and rejects empty PoC fields):
 - **Always set `advisory_cvss` to the published advisory base score (0.0–10.0).**
   It is the published reference, and it rates the finding whenever you give no
   contextual breakdown: read it off the advisory (`CVSS` in trivy output, or the
-  NVD/GHSA page) and pass the real value. The tool rejects a call that omits it,
-  because guessing a score both inflates low CVEs and deflates critical ones.
+  NVD/GHSA page) and pass the real value. Never omit it:
+  guessing a score both inflates low CVEs and deflates critical ones.
 - Set `cwe` to the most specific `CWE-NNN` when the advisory names one.
 - Do NOT cap severity at LOW just because there is no dynamic reproduction — use
   the advisory score.
-- Set `reachability` + `reachability_evidence` from the usage analysis above —
-  the tool rejects a report with no evidence, so for `unknown` write what you
+- Set `dependency_metadata.reachability` + `dependency_metadata.reachability_evidence` from the usage analysis above —
+  do not file a report with no evidence; for `unknown` write what you
   searched and why the result is inconclusive;
   use `assumptions` for anything softer (confidence, caveats, analysis limits).
-- **Always set `contextual_cvss_breakdown` + `contextual_cvss_reasoning`.** Every
+- **Always set `dependency_metadata.contextual_cvss_breakdown` + `dependency_metadata.contextual_cvss_reasoning`.** Every
   dependency finding carries a contextual rating of the CVE in this codebase
   (see below). Start from the published metrics and change only what your
   evidence proves.
@@ -264,13 +265,13 @@ findings and rejects empty PoC fields):
 
 ### Contextual CVSS
 
-The published score rates the CVE in the abstract. `contextual_cvss_breakdown`
+The published score rates the CVE in the abstract. `dependency_metadata.contextual_cvss_breakdown`
 rates it **here**, in this codebase, and every dependency report must carry
 one. It is the same 8-metric CVSS v3.1 object as a
 normal finding's `cvss_breakdown` (`attack_vector`, `attack_complexity`,
 `privileges_required`, `user_interaction`, `scope`, `confidentiality`,
-`integrity`, `availability`). You never pass a score: the contextual score and
-vector are computed from the breakdown, and when you provide one it determines
+`integrity`, `availability`). Calculate the contextual score and
+vector from the breakdown and write them consistently; the contextual rating determines
 the finding's severity. `advisory_cvss` stays the published reference.
 
 Start from the advisory's own published metrics and change only what your
@@ -302,7 +303,7 @@ build still ships, keep the published metrics and lower `confidentiality`,
 `integrity`, and `availability` to `N`, because no code path reaches the
 vulnerable symbol. Never invent a hop you did not read.
 
-`contextual_cvss_reasoning` is required with the breakdown. Write two to four
+`dependency_metadata.contextual_cvss_reasoning` is required with the breakdown. Write two to four
 sentences that another engineer can check without opening the repository. Name
 the chain hop by hop as `entry point -> intermediate call -> package call`, with
 a repository-relative `file:line` for each hop, say who controls the input, and
@@ -324,18 +325,18 @@ hallucinate a CVE id.
 
 ## Anti-patterns
 
-- Do not report a dependency CVE with `create_vulnerability_report`; use
-  `create_dependency_report`.
+- Do not report a dependency CVE as a `vuln-*.json` report; use
+  a `dep-*.json` report.
 - Do not report a finding without a verified CVE id.
 - Do not batch multiple CVEs into one report.
-- Do not omit `advisory_cvss` — the tool rejects it, and it rates every finding
-  that carries no contextual breakdown.
+- Do not omit `advisory_cvss` — it is the published reference even when
+  the contextual breakdown rates the finding here.
 - Do not silently drop a known CVE because it lacks a dynamic PoC — that is the
   exact failure this skill prevents.
 - Do not downgrade advisory severity for lack of dynamic reproduction.
 - Do not claim a `reachability` level the evidence does not prove — `unknown`
   with a reason is always acceptable; an overclaimed level never is.
-- Do not send a report without `contextual_cvss_breakdown` and
-  `contextual_cvss_reasoning` — the reader rates and ranks the finding with them.
+- Do not send a report without `dependency_metadata.contextual_cvss_breakdown` and
+  `dependency_metadata.contextual_cvss_reasoning` — the reader rates and ranks the finding with them.
 - Do not use the contextual breakdown to quietly de-rate a CVE you could not
   analyze. State the limit of the analysis in the reasoning instead.

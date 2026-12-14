@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -51,6 +52,35 @@ func TestScanNativeEgressScopeFiltering(t *testing.T) {
 	}
 }
 
+func TestImplicitScanWorkspaceLifecycle(t *testing.T) {
+	st := NewStore(t.TempDir(), "k")
+	scan, err := st.EnsureScan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scan.Target != "" || scan.ScanMode != "standard" {
+		t.Fatalf("initial scan = %+v", scan)
+	}
+	for _, bucket := range scanStateBuckets {
+		if fi, err := os.Stat(filepath.Join(scan.Dir, bucket)); err != nil || !fi.IsDir() {
+			t.Fatalf("bucket %s missing: %v", bucket, err)
+		}
+	}
+	if err := st.SetScanTargetIfEmpty("example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetScanTargetIfEmpty("other.example"); err != nil {
+		t.Fatal(err)
+	}
+	if got := st.ActiveScan().Target; got != "example.com" {
+		t.Fatalf("target overwritten: %q", got)
+	}
+	again, err := st.EnsureScan()
+	if err != nil || again.ScanID != scan.ScanID {
+		t.Fatalf("EnsureScan reopened workspace: %+v err=%v", again, err)
+	}
+}
+
 func TestStoreScanWorkspaceAndReportRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	st := NewStore(dir, "sess1")
@@ -77,18 +107,19 @@ func TestStoreScanWorkspaceAndReportRoundTrip(t *testing.T) {
 		t.Fatal("internal hosts must be refused")
 	}
 	score := 7.5
-	rep, err := sst.AddReport("vuln", &report.Report{
-		FindingClass: report.FindingDynamic, Agent: "reporter", CreatedAt: params.IsoNow(), UpdatedAt: params.IsoNow(),
+	rep := &report.Report{
+		ID: "vuln-0001", FindingClass: report.FindingDynamic, Agent: "reporter", CreatedAt: params.IsoNow(), UpdatedAt: params.IsoNow(),
 		Revisions: []report.Revision{}, Title: "Test finding", Severity: "high", Cvss: &score,
 		Description: "d", Target: "example.com",
-	})
+	}
+	data, err := json.MarshalIndent(rep, "", "  ")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rep.ID != "vuln-0001" {
-		t.Fatalf("report id: %v", rep.ID)
+	if err := sst.store.atomicWrite(filepath.Join(sst.Dir(), "reports", "vuln-0001.json"), data); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(sst.Dir(), "reports", "vuln-0001.md")); err != nil {
-		t.Fatalf("report md sibling: %v", err)
+	if got := sst.ListReports(); len(got) != 1 || got[0].ID != "vuln-0001" || got[0].Title != "Test finding" {
+		t.Fatalf("native report file not listed: %#v", got)
 	}
 }

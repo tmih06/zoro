@@ -34,7 +34,7 @@ $SCAN_DIR/
 3. Prefer editing an existing coverage/report/candidate entry over writing a duplicate.
 4. Every `needs_follow_up`, `ruled_out`, or `not_applicable` coverage closure needs concrete evidence.
 5. Zoro automatically parses these files into rolling `final-report.*` artifacts. Invalid JSON is ignored, so validate mentally before writing and reread important files afterward. If `executive-summary.md` exists in the scan root, its text becomes the final report executive summary.
-6. Use native file tools only for data. Runtime helpers are container commands: `zoro-tool scan|fetch|verify-sqli|verify-ssti|verify-path-traversal|verify-timing|diff-probe|totp`. Only validated report filing and persistent terminal sessions use deferred zoro tools: `create_vulnerability_report`, `create_dependency_report`, and `terminal`.
+6. Use native file tools only for data. Runtime helpers are container commands: `zoro-tool scan|fetch|terminal|verify-sqli|verify-ssti|verify-path-traversal|verify-timing|diff-probe|totp`. Reports are also native files. Use `bash` with `run_in_background: true` for ordinary non-blocking jobs and `zoro-tool terminal` only for post-spawn interactive stdin.
 
 ## Notes — `notes/<note-id>.json`
 
@@ -218,7 +218,7 @@ Declare only public third-party infrastructure that the scan may contact for pro
 
 ## Reports — `reports/<report-id>.json` and `.md`
 
-Initial filing should use deferred `create_vulnerability_report` or `create_dependency_report`, which validates evidence, scores CVSS, dedupes, and writes both JSON and a human-readable Markdown sibling. Use native file edits only for later revision/disproval/supersession or small corrections. Read existing reports before revising.
+File reports with native `write`/`edit`: choose the next unused `vuln-NNNN` or `dep-NNNN` id, write both JSON and a human-readable Markdown sibling, then reread the JSON to catch malformed output. Before filing, read existing reports and revise an existing entry rather than creating a duplicate. You are responsible for honest CVSS v3.1 scoring, evidence quality, dedupe, and schema completeness; no tool validates them for you.
 
 Dynamic report minimum shape:
 
@@ -245,7 +245,8 @@ Dynamic report minimum shape:
   "confidence_rationale": "Why this confidence is justified.",
   "severity_change_conditions": "What evidence would change the rating.",
   "fix_effort": "low",
-  "cvss": 8.1,
+  "cvss": 7.5,
+  "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
   "cvss_breakdown": {
     "attack_vector": "N", "attack_complexity": "L", "privileges_required": "N",
     "user_interaction": "N", "scope": "U", "confidentiality": "H",
@@ -263,9 +264,18 @@ Dynamic report minimum shape:
 }
 ```
 
-`fix_effort`: `trivial`, `low`, `medium`, or `high`. CVSS breakdown letters use v3.1 metric abbreviations. Set `severity` consistently with the demonstrated contextual score. For white-box findings, populate `code_locations` with objects such as `{ "file": "app/login.go", "start_line": 10, "fix_before": "...", "fix_after": "..." }`.
+`fix_effort`: `trivial`, `low`, `medium`, or `high`. `confidence`: `high`, `medium`, or `low`; non-high confidence requires `confidence_rationale`. CVSS breakdown letters use v3.1 metric abbreviations. Compute the base score/vector from the breakdown yourself and keep `cvss`, `cvss_vector`, and `severity` consistent. `verification_method`: `exploited`, `time_based`, `data_extracted`, `callback_received`, `error_based`, `state_changed`, `reflected`, or `manual_verified`. For white-box findings, populate `code_locations` with objects such as `{ "file": "app/login.go", "start_line": 10, "fix_before": "...", "fix_after": "..." }`; paths must be target-relative.
 
-Dependency report additions/changes:
+Evidence discipline that constructors used to enforce, now your responsibility:
+
+- Required dynamic fields are `title`, `description`, `impact`, `target`, `technical_analysis`, `poc_description`, `poc_script_code`, `remediation_steps`, `evidence`, `assumptions`, `counterevidence`, `severity_change_conditions`, `confidence`, `fix_effort`, and the complete 8-metric `cvss_breakdown`.
+- Evidence must be demonstrated, not simulated, hypothetical, mocked, or merely likely to work. Hypotheses belong in notes/candidates.
+- `reflected` alone cannot prove SSRF, command/code injection, SQLi, authz, path traversal, deserialization, or other server-side-effect classes; use data returned, state change, callback, or differential timing.
+- `confidentiality:H` requires extracted sensitive data or proven RCE/SQLi; `integrity:H` requires demonstrated state change; `availability:H` requires demonstrated crash/outage/resource exhaustion/code execution.
+- SQLi needs SQL-native proof (SQL error, UNION/select output, database metadata, sqlmap evidence), not merely generic shell output caused by another bug.
+- Any `fix_after` requires `fix_verification` covering security closure, bypass review, preserved behavior, and whether each check was executed or only reasoned.
+
+Dependency reports use the same core identity/severity/target/evidence fields but omit dynamic PoC fields. Add or change these fields:
 
 ```json
 {
@@ -286,13 +296,13 @@ Dependency report additions/changes:
     "contextual_cvss_score": 7.5,
     "contextual_cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N",
     "contextual_cvss_reasoning": "The vulnerable function is reachable in request parsing because ...",
-    "reachability": "reachable",
+    "reachability": "reachable_call_path",
     "fixed_version": "4.17.21"
   }
 }
 ```
 
-Dependency CVE reports do not require dynamic exploitation evidence, but they do require the verified CVE, manifest path, installed version, advisory evidence, reachability analysis, and contextual CVSS reasoning.
+Dependency CVE reports do not require dynamic exploitation evidence, but they do require title, description, impact, target, technical_analysis, remediation_steps, evidence, assumptions, the verified CVE, manifest path, installed version, advisory evidence, reachability analysis, advisory CVSS, and contextual CVSS breakdown/score/vector/reasoning. Valid `reachability` values are `not_imported`, `imported`, `vulnerable_symbol_used`, `reachable_call_path`, and `unknown`.
 
 To revise a report, edit the JSON and append a revision:
 

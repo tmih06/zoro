@@ -79,30 +79,11 @@ func stripFrontmatter(content string) string {
 }
 
 // Specialist is one zoro-owned pentest role definition. The markdown remains
-// the single source for the role prompt and its intended zoro tool scope.
+// the single source for the role prompt.
 type Specialist struct {
 	Name        string
 	Description string
-	Tools       []string
 	Prompt      string
-}
-
-func parseInlineTools(value string) []string {
-	value = strings.TrimSpace(value)
-	value = strings.TrimPrefix(value, "[")
-	value = strings.TrimSuffix(value, "]")
-	if strings.TrimSpace(value) == "" {
-		return nil
-	}
-	var out []string
-	for _, part := range strings.Split(value, ",") {
-		name := strings.TrimSpace(part)
-		name = strings.TrimPrefix(name, "ext:zoro/")
-		if name != "" {
-			out = append(out, name)
-		}
-	}
-	return out
 }
 
 func parseSpecialist(content string) Specialist {
@@ -121,8 +102,6 @@ func parseSpecialist(content string) Specialist {
 			s.Name = strings.TrimSpace(kv[2])
 		case "description":
 			s.Description = strings.TrimSpace(kv[2])
-		case "zoro_tools":
-			s.Tools = parseInlineTools(kv[2])
 		}
 	}
 	return s
@@ -150,24 +129,9 @@ func Specialists() []Specialist {
 }
 
 // RolePrompt renders the system prompt installed for one native subagent role.
-// v0.3.3 role children auto-activate extension tools, so zoro deliberately
-// teaches codemode use rather than direct calls; PrepareLoadout hides the
-// resulting declarations while leaving the tools callable.
-func RolePrompt(s Specialist) string {
-	if len(s.Tools) == 0 {
-		return s.Prompt
-	}
-	scoped := "Role-scoped zoro tools: `" + strings.Join(s.Tools, "`, `") + "`. Call them through `codemode` (for example `await tools." + s.Tools[0] + "({...})`); they stay active but are not direct declarations. Do not use unrelated zoro tools for this role."
-	const thinLayer = "Use ompig-slim native tools normally."
-	if idx := strings.Index(s.Prompt, thinLayer); idx >= 0 {
-		lineEnd := strings.Index(s.Prompt[idx:], "\n")
-		if lineEnd >= 0 {
-			at := idx + lineEnd
-			return s.Prompt[:at] + "\n\n" + scoped + s.Prompt[at:]
-		}
-	}
-	return strings.TrimRight(s.Prompt, "\n") + "\n\n" + scoped + "\n"
-}
+// Zoro registers no extension tools, so the embedded markdown is already the
+// complete role prompt; frontmatter is stripped by parseSpecialist.
+func RolePrompt(s Specialist) string { return s.Prompt }
 
 // ListSkills returns every embedded methodology reference.
 func ListSkills() []SkillMeta {
@@ -262,10 +226,11 @@ Core defaults:
 - Prove findings with reproducible evidence and a baseline where applicable.
 - Record negative/partial coverage as well as findings.
 - Use native ompig-slim tools for ordinary shell, file, search, and web work;
-  scan state is plain JSON under the session scan workspace. Deferred zoro
-  tools are only for validated report creation and persistent terminals. Scan,
-  fetch, verification, egress, and TOTP helpers live outside the extension:
-  zoro-tool runs probes/fetches/auth codes, while egress is scan-state JSON.
+  scan state and reports are plain JSON/Markdown under the session scan
+  workspace. Zoro registers no extension tools. Scan, fetch, terminal,
+  verification, egress, and TOTP helpers live outside the extension:
+  zoro-tool runs probes/fetches/auth codes/interactive sessions, while egress
+  is scan-state JSON.
 
 Reference index:
 %s

@@ -326,52 +326,6 @@ type Degradation struct {
 // Report storage on the bound Scan (typed value defined in report.go).
 // Persistence stays here; shape/transitions live in the report module.
 
-func (s *Scan) nextReportID(prefix string) (string, error) {
-	if !validID(prefix) {
-		return "", fmt.Errorf("invalid report prefix")
-	}
-	max := 0
-	re := regexp.MustCompile(`^` + regexp.QuoteMeta(prefix) + `-(\d+)\.json$`)
-	if entries, err := os.ReadDir(filepath.Join(s.dir, "reports")); err == nil {
-		for _, e := range entries {
-			if m := re.FindStringSubmatch(e.Name()); m != nil {
-				if n, err := strconv.Atoi(m[1]); err == nil && n > max {
-					max = n
-				}
-			}
-		}
-	}
-	return fmt.Sprintf("%s-%04d", prefix, max+1), nil
-}
-
-func (s *Scan) AddReport(prefix string, rep *report.Report) (*report.Report, error) {
-	id, err := s.nextReportID(prefix)
-	if err != nil {
-		return nil, err
-	}
-	rep.ID = id
-	rep.Mark("id")
-	if err := s.writeReportFiles(rep); err != nil {
-		return nil, err
-	}
-	return rep, nil
-}
-
-func (s *Scan) writeReportFiles(rep *report.Report) error {
-	if !validID(rep.ID) {
-		return fmt.Errorf("invalid report id")
-	}
-	data, err := json.MarshalIndent(rep, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := s.store.atomicWrite(filepath.Join(s.dir, "reports", rep.ID+".json"), data); err != nil {
-		return err
-	}
-	return s.store.atomicWrite(filepath.Join(s.dir, "reports", rep.ID+".md"),
-		[]byte(report.RenderReportMarkdown(*rep)))
-}
-
 func (s *Scan) GetReport(id string) *report.Report {
 	if !validID(id) {
 		return nil
@@ -382,8 +336,6 @@ func (s *Scan) GetReport(id string) *report.Report {
 	}
 	return r
 }
-
-func (s *Scan) PutReport(rep *report.Report) error { return s.writeReportFiles(rep) }
 
 func (s *Scan) ListReports() []report.Report {
 	out := listJSON[report.Report](filepath.Join(s.dir, "reports"))

@@ -15,8 +15,8 @@ __ZORO_TARGETS__
 ## Thin-layer tool model
 
 - Use ompig-slim's native tools normally: `read`, `write`, `edit`, `bash`, `grep`, `find`, `web_search`, `todo`, `new_subagent`, and `codemode`.
-- Zoro adds only 3 deferred runtime tools, intentionally not predeclared: `terminal` (stateful shell), `create_vulnerability_report`, and `create_dependency_report` (validated findings). Reach them through `codemode` or a narrow `tool_search` loadout.
-- Ordinary scan/fetch/verification helpers are normal container commands, not tools: run `zoro-tool scan|fetch|verify-sqli|verify-ssti|verify-path-traversal|verify-timing|diff-probe|totp` through `bash`; `zoro-tool --help` shows arguments.
+- Use `bash` for shell work, including `run_in_background: true` for managed non-blocking jobs. Zoro adds no extension tools. For persistent interactive processes needing post-spawn stdin, run `zoro-tool terminal` through `bash`; reports are plain scan-state JSON/Markdown.
+- Ordinary scan/fetch/verification helpers are normal container commands, not tools: run `zoro-tool scan|fetch|terminal|verify-sqli|verify-ssti|verify-path-traversal|verify-timing|diff-probe|totp` through `bash`; `zoro-tool --help` shows arguments.
 - `zoro-tool fetch` is the deliberate external-intel override: SSRF-guarded, no redirects. Zoro blocks native `read` URL paths; use `read` for local files/directories.
 - Egress declarations are scan-state JSON, not a tool. Write public third-party proxy/OOB endpoints under `$SCAN_DIR/egress/` using the `state_files.md` schema; the guard ignores malformed/private entries.
 - Do not reimplement an existing ompig-slim capability with a zoro tool. Use `bash` for Python/curl and native file/search/web tools for ordinary work.

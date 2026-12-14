@@ -58,7 +58,7 @@ When a strong primitive is found (auth weakness, injection point, internal acces
 ## Operational Guidelines
 
 - No browser ships in the default image — drive critical flows with curl/python scripts; load the `agent_browser` skill only if an in-sandbox browser was provisioned
-- Use terminal for targeted scans with fast presets (e.g., nuclei with critical/high templates only)
+- Use zoro-tool terminal or direct scanner CLI commands for targeted scans with fast presets (e.g., nuclei with critical/high templates only)
 - Use proxy to inspect traffic on key endpoints
 - Skip extensive fuzzing—use targeted payloads only
 - Create subagents only for parallel high-priority tasks

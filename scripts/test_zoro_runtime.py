@@ -9,6 +9,7 @@ import threading
 import time
 import urllib.parse
 import unittest
+import shutil
 
 ROOT = pathlib.Path(__file__).resolve().parent
 CLI = ROOT / "zoro_runtime.py"
@@ -89,6 +90,26 @@ class RuntimeCliTest(unittest.TestCase):
         out = self.run_cli("diff-probe", base, "id", "' OR '1'='1")
         self.assertTrue(out["diff"]["reflected"])
         self.assertGreater(out["diff"]["length_delta"], 100)
+
+
+    def test_tmux_terminal_round_trip(self):
+        if shutil.which("tmux") is None:
+            self.skipTest("tmux not installed")
+        out = self.run_cli("terminal", "spawn", "--command", "cat")
+        self.assertTrue(out["success"])
+        session = out["session_id"]
+        try:
+            self.assertTrue(self.run_cli("terminal", "send", session, "ZORO_TMUX_MARKER")["success"])
+            deadline = time.time() + 3
+            seen = ""
+            while time.time() < deadline and "ZORO_TMUX_MARKER" not in seen:
+                seen += self.run_cli("terminal", "read", session)["output"]
+                time.sleep(0.05)
+            self.assertIn("ZORO_TMUX_MARKER", seen)
+            rows = self.run_cli("terminal", "list")["sessions"]
+            self.assertIn(session, [row["id"] for row in rows])
+        finally:
+            self.run_cli("terminal", "kill", session)
 
     def test_scan_parsers(self):
         xml = """<?xml version='1.0'?><nmaprun><host><ports>

@@ -6,9 +6,8 @@ package zoro
 // There is no slash command, mode switch, or scan lifecycle ceremony. The
 // container is the pentest harness, and loading the plugin simply adds a
 // compact authorized-testing section to ompig-slim's ordinary chat loop,
-// contributes the zoro skill/roles, keeps zoro tools deferred behind
-// codemode/tool_search, maintains one implicit scan workspace per session,
-// and applies scope guardrails. Session shutdown closes zoro-owned terminals
+// contributes the zoro skill/roles, maintains one implicit scan workspace per session,
+// and applies scope guardrails. Session shutdown refreshes final-report artifacts
 // and leaves the session scan resumable.
 //
 // This file is the thin host adapter around ompig-slim lifecycle events.
@@ -22,7 +21,6 @@ import (
 	"strings"
 
 	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
-	"github.com/tmih06/zoro/internal/executor"
 	"github.com/tmih06/zoro/internal/prompt"
 	"github.com/tmih06/zoro/internal/scope"
 	"github.com/tmih06/zoro/internal/session"
@@ -33,8 +31,6 @@ import (
 // binary runs (baked form).
 func Extension() *sdk.Extension {
 	e := sdk.New("zoro")
-	tools.Register(e, executor.Default())
-
 	e.OnEvent(sdk.EventResourcesDiscover, func(ctx sdk.Context, _ map[string]any) (any, error) {
 		installAssets(session.BindScope(ctx))
 		agentDir := session.AgentDir()
@@ -59,7 +55,7 @@ func Extension() *sdk.Extension {
 	})
 
 	e.OnEvent(sdk.EventToolResult, func(ctx sdk.Context, data map[string]any) (any, error) {
-		captureToolResult(ctx, data)
+		afterToolResult(ctx, data)
 		return nil, nil
 	})
 
@@ -68,7 +64,6 @@ func Extension() *sdk.Extension {
 		if b.Scope.Child {
 			return nil, nil
 		}
-		executor.Default().CloseTerminals(b.Scope.Store.StateRoot())
 		refreshFinalReport(b)
 		return nil, nil
 	})
@@ -194,9 +189,9 @@ func scopeHostsInProse(text string) []string {
 }
 
 // ensureDiscoveryTools activates only ompig-slim's existing tool-discovery
-// primitives when they are configured inactive. Deferred zoro tools remain
-// undeclared and callable through codemode; tool_search can still opt a narrow
-// subset into direct declarations.
+// primitives when they are configured inactive. Zoro registers no extension
+// tools; codemode remains needed for native subagent fan-in and tool_search
+// remains ompig-slim's discovery surface.
 func ensureDiscoveryTools(ctx sdk.Context) {
 	active, err := ctx.GetActiveTools()
 	if err != nil {
@@ -252,19 +247,14 @@ func toolCallGuard(ctx sdk.Context, data map[string]any) (any, error) {
 	return nil, nil
 }
 
-// --- evidence capture (feeds grounding) ---------------------------------------
+// --- tool-result refresh -----------------------------------------------------------
 
-func captureToolResult(ctx sdk.Context, data map[string]any) {
+func afterToolResult(ctx sdk.Context, data map[string]any) {
 	toolName, _ := data["toolName"].(string)
 	if toolName == "" {
 		return
 	}
 	b := session.BindScope(ctx)
-	bound, err := b.Scope.Store.BoundScan()
-	if err != nil {
-		return
-	}
-	bound.Evidence().CaptureToolResult(data)
 	if refreshesFinalReport(toolName) {
 		refreshFinalReport(b)
 	}
@@ -272,8 +262,7 @@ func captureToolResult(ctx sdk.Context, data map[string]any) {
 
 func refreshesFinalReport(toolName string) bool {
 	switch toolName {
-	case "write", "edit", "multi_edit", "bash", "terminal", "codemode",
-		"create_vulnerability_report", "create_dependency_report":
+	case "write", "edit", "multi_edit", "bash", "codemode":
 		return true
 	}
 	return false

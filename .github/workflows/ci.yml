@@ -75,7 +75,7 @@ jobs:
           echo "ompig-slim in image: $version"
           test "$version" = "${OMPIG_REF#v}"
 
-      - name: Baked plugin validates (3 deferred tools, no commands/session-start)
+      - name: Baked plugin validates (zero zoro tools, no commands/session-start)
         run: |
           set -euo pipefail
           docker run --rm zoro:ci install /opt/zoro/zoro --validate-only --json > /tmp/validate.json
@@ -83,11 +83,11 @@ jobs:
           import json
           d = json.load(open("/tmp/validate.json"))
           assert d["valid"], d
-          assert len(d["tools"]) == 3, d["tools"]
+          assert len(d["tools"]) == 0, d["tools"]
           assert not d.get("commands"), d.get("commands")
           assert "tool_call" in d["handlers"] and "before_agent_start" in d["handlers"] and "resources_discover" in d["handlers"], d["handlers"]
           assert "session_start" not in d["handlers"], d["handlers"]
-          print("zoro plugin valid: 3 deferred tools, no commands/session-start")
+          print("zoro plugin valid: zero zoro tools, no commands/session-start")
           PY
 
       - name: Toolchain sweep
@@ -100,7 +100,7 @@ jobs:
                      hydra john medusa ncrack patator wfuzz gobuster dirsearch nikto \
                      searchsploit enum4linux nxc enum4linux-ng smbmap jwt_tool paramspider \
                      wpscan masscan rustscan binwalk steghide exiftool foremost onesixtyone \
-                     arp-scan nbtscan proxychains4 tor socat python3 git jq curl wget openssl tempmail keytool zoro-tool; do
+                     arp-scan nbtscan proxychains4 tor socat tmux python3 git jq curl wget openssl tempmail keytool zoro-tool; do
               command -v "$t" >/dev/null || { echo "MISSING: $t"; exit 1; }
             done
             echo "all tools present"
@@ -108,6 +108,11 @@ jobs:
             echo "httpx resolves to ProjectDiscovery build"
             zoro-tool scan --help | grep -q "recon-sweep"
             zoro-tool totp JBSWY3DPEHPK3PXP | grep -q "\"success\":true"
+            sid=$(zoro-tool terminal spawn --command cat | python3 -c "import sys,json; print(json.load(sys.stdin)[\"session_id\"])")
+            zoro-tool terminal send "$sid" ZORO_IMAGE_MARK >/dev/null
+            sleep 0.2
+            zoro-tool terminal read "$sid" | grep -q ZORO_IMAGE_MARK
+            zoro-tool terminal kill "$sid" >/dev/null
             echo "zoro-tool helpers execute"
             semgrep --version >/dev/null
             echo "semgrep executes"

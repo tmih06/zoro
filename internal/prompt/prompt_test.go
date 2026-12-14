@@ -5,13 +5,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/tmih06/zoro/internal/tools"
 )
 
 func TestPromptBuildAndSkills(t *testing.T) {
 	p := BuildSystemPrompt(PromptOptions{})
-	for _, want := range []string{"YOU ARE THE ROOT AGENT", "AUTHORIZED TARGETS:", "3 deferred runtime tools", "This session's workspace", "automatically rolls `final-report.*`", "new_subagent", "role:\"@pentest-recon\"", "run_in_background:false", "zoro-pentest"} {
+	for _, want := range []string{"YOU ARE THE ROOT AGENT", "AUTHORIZED TARGETS:", "This session's workspace", "automatically rolls `final-report.*`", "new_subagent", "role:\"@pentest-recon\"", "run_in_background:false", "zoro-pentest"} {
 		if !strings.Contains(p, want) {
 			t.Errorf("prompt missing %q", want)
 		}
@@ -33,14 +31,10 @@ func TestPromptBuildAndSkills(t *testing.T) {
 	}
 }
 
-func TestSpecialistRolesSelectOnlyNeededZoroTools(t *testing.T) {
+func TestSpecialistRolesDoNotDeclareZoroTools(t *testing.T) {
 	entries, err := rolesFS.ReadDir("assets/roles")
 	if err != nil {
 		t.Fatal(err)
-	}
-	zoroNames := map[string]bool{}
-	for _, name := range tools.ZoroToolNames {
-		zoroNames[name] = true
 	}
 	for _, entry := range entries {
 		data, err := rolesFS.ReadFile("assets/roles/" + entry.Name())
@@ -48,24 +42,11 @@ func TestSpecialistRolesSelectOnlyNeededZoroTools(t *testing.T) {
 			t.Fatal(err)
 		}
 		text := string(data)
-		start := strings.Index(text, "zoro_tools: [")
-		end := strings.Index(text, "]\n---")
-		if start < 0 || end < 0 {
-			t.Fatalf("%s missing zoro_tools frontmatter", entry.Name())
+		if strings.Contains(text, "zoro_tools") {
+			t.Fatalf("%s still declares zoro tool scope", entry.Name())
 		}
-		selected := 0
-		for _, raw := range strings.Split(text[start+len("zoro_tools: ["):end], ",") {
-			tool := strings.TrimSpace(raw)
-			if !zoroNames[tool] {
-				t.Fatalf("%s selects invalid zoro tool %q", entry.Name(), tool)
-			}
-			selected++
-		}
-		if selected == 0 || selected > 2 {
-			t.Fatalf("%s selects %d zoro tools; expected a small role-specific subset", entry.Name(), selected)
-		}
-		if !strings.Contains(text, "codemode") || !strings.Contains(text, "hides those declarations") {
-			t.Fatalf("%s does not retain native deferred-tool access", entry.Name())
+		if !strings.Contains(text, "zoro-tool terminal") || !strings.Contains(text, "no extension tools") {
+			t.Fatalf("%s does not retain CLI-helper guidance", entry.Name())
 		}
 	}
 }
@@ -79,12 +60,9 @@ func TestSpecialistsBecomeNativeRolePrompts(t *testing.T) {
 		if !strings.HasPrefix(specialist.Name, "pentest-") {
 			t.Fatalf("bad specialist name %q", specialist.Name)
 		}
-		if len(specialist.Tools) == 0 || len(specialist.Tools) > 2 {
-			t.Fatalf("%s has %d scoped zoro tools", specialist.Name, len(specialist.Tools))
-		}
 		rolePrompt := RolePrompt(specialist)
-		if strings.HasPrefix(rolePrompt, "---") || !strings.Contains(rolePrompt, "Role-scoped zoro tools") || !strings.Contains(rolePrompt, "codemode") {
-			t.Fatalf("%s role prompt is not a scoped native role prompt: %.160q", specialist.Name, rolePrompt)
+		if strings.HasPrefix(rolePrompt, "---") || strings.Contains(rolePrompt, "Role-scoped zoro tools") {
+			t.Fatalf("%s role prompt is not clean native role guidance: %.160q", specialist.Name, rolePrompt)
 		}
 	}
 }

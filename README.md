@@ -30,16 +30,16 @@ The image is baked with:
 
 The remastered extension follows ompig-slim's tool-selection model instead of shadowing it:
 
-- **0 zoro tools are directly declared** when the extension loads. The previous design exposed 47 zoro tools at once.
-- Only **3** zoro tools remain, all deferred in a `zoro` namespace: two validated report constructors and one persistent terminal runtime. They are callable through `codemode` and discoverable through `tool_search` when a model wants a narrow direct loadout. Scan, fetch, verification, and MFA helpers moved to the dependency-free `zoro-tool` CLI executed through native `bash`; egress is scan-state JSON.
+- **0 zoro tools exist** when the extension loads. The previous design exposed 47 zoro tools at once.
+- Zoro registers **zero extension tools**. Reports are plain scan-state JSON/Markdown. Scan, fetch, interactive-terminal, verification, and MFA helpers live in the `zoro-tool` CLI executed through native `bash`; egress is scan-state JSON.
 - Scan state is plain JSON under the implicit scan workspace shown in the prompt. Notes, coverage, artifacts, attack paths, signals, candidates, verdicts, degradations, threat models, egress declarations, and report revisions use native `read`/`write`/`edit` instead of zoro CRUD tools.
 - Native `read`, `bash`, `grep`, `find`, `edit`, `write`, `web_search`, `todo`, `new_subagent`, and `codemode` remain active. Zoro no longer disables them or duplicates them.
-- Measured first-turn system prompt fell from **102,333 chars to 14,233 chars**; the zoro overlay itself is ~5 KB because methodology moved behind the skill index.
+- Measured first-turn system prompt fell from **102,333 chars to 14,264 chars**; the zoro overlay itself is ~5 KB because methodology moved behind the skill index.
 - Measured declared tools fell from **52 to 15**, and all 15 are native/orchestration tools; zoro-specific direct declarations fell from 47 to 0.
-- Specialist delegation now uses ompig-slim v0.3.3 built-ins directly: dynamic `pentest-*` `modelTags` roles, per-role system prompts, `new_subagent`, and `codemode`/`Promise.all` fan-in. Role children receive ompig-slim's narrow native role loadout directly; zoro tools auto-activated by ompig-slim are hidden from provider declarations by the SDK's `PrepareLoadout` hook while remaining callable through `codemode`.
+- Specialist delegation now uses ompig-slim v0.3.3 built-ins directly: dynamic `pentest-*` `modelTags` roles, per-role system prompts, `new_subagent`, and `codemode`/`Promise.all` fan-in. Role children receive ompig-slim's narrow native role loadout directly with no zoro schemas at all.
 - Methodology is still embedded and complete, but it is installed as one native `zoro-pentest` skill with per-topic references loaded just-in-time (including scan-state JSON schemas).
 
-The trade-off is intentional: runtime/security actions use one extra `codemode` hop, while all ordinary state CRUD stays on ompig-slim's cheaper native file tools and the prompt stays small.
+The trade-off is intentional: report writing, ordinary state CRUD, shell work, scan helpers, and interactive sessions all use ompig-slim native tools or normal CLI commands, so zoro adds no provider-visible tool schema.
 
 ## Run it
 
@@ -62,21 +62,20 @@ target.example, standard depth
 
 Scan depth selects the matching `scan_modes` reference: `quick`, `standard` (default), `deep`, or `diff` (white-box, scoped to a change). Each turn receives zoro's compact prompt section and the native `zoro-pentest` skill entry; no theme, session name, tool loadout, slash command, or scan lifecycle is forced. The same ompig conversation is the scan workspace, and resuming it reuses the same scan state. Zoro writes rolling `final-report.json/.md/.sarif` artifacts automatically when scan state exists and uses the agent-written `executive-summary.md` when present; there is no finish ceremony.
 
-## Deferred zoro tools (3) + native CLI helpers
+## Native CLI helpers (zero zoro tools)
 
-Only capabilities that genuinely need host extension state remain tools: validated report construction and persistent interactive terminals. They are intentionally **not** direct declarations; call them from `codemode` or load a small subset with `tool_search`. Scanning, external fetches, verification differentials, and TOTP are dependency-free Python subcommands exposed as the normal container CLI `zoro-tool`, so they cost no extension schema or search surface.
+Native `bash` covers ordinary commands and `run_in_background: true` covers managed non-blocking jobs. For the one gap native bash cannot fill — post-spawn interactive stdin for SSH, exploit shells, debuggers, msfconsole, or password prompts — `zoro-tool terminal` wraps tmux as a normal CLI command. Reports are native JSON/Markdown files guided by schema; scanning, external fetches, verification differentials, and TOTP are Python subcommands exposed as the normal container CLI `zoro-tool`, so they cost no extension schema or search surface.
 
 | Surface | Purpose |
 | --- | --- |
-| `create_vulnerability_report` / `create_dependency_report` | File findings with validation, evidence grounding, CVSS scoring, dedupe, and JSON/Markdown rendering |
-| `terminal` | Persistent interactive shell for stateful tools |
+| `zoro-tool terminal` | tmux-backed persistent interactive sessions: spawn/send/read/kill/list |
 | `zoro-tool scan` | Structured nmap/nuclei/recon-sweep wrapper with parsed output |
 | `zoro-tool fetch` | SSRF-guarded external-intel fetch; no redirects, injection-sanitized |
 | `zoro-tool verify-sqli` / `verify-ssti` / `verify-path-traversal` / `verify-timing` / `diff-probe` | Controlled exploit verification using baseline-vs-probe differentials |
 | `zoro-tool totp` | Generate MFA tokens |
 | `$SCAN_DIR/egress/*.json` | Native state declarations for approved public third-party egress endpoints |
 
-Everything else is native file state: `notes/`, `coverage/`, `artifacts/`, `attack-path/`, `signals/`, `candidates/`, `verdicts/`, `degradation/`, `threat-models/`, `egress/`, report revisions/disprovals, and `plan.json` are ordinary JSON under the scan directory and are handled with `read`/`write`/`edit`. `references/coordination/state_files.md` documents the schemas just-in-time.
+Everything else is native file state: `notes/`, `coverage/`, `artifacts/`, `attack-path/`, `signals/`, `candidates/`, `verdicts/`, `degradation/`, `threat-models/`, `egress/`, reports, report revisions/disprovals, and `plan.json` are ordinary JSON/Markdown under the scan directory and are handled with `read`/`write`/`edit`. `references/coordination/state_files.md` documents the schemas just-in-time, including exact vulnerability and dependency report formats.
 
 Removed duplicates/dead weight: `think`, `thought`, `load_skill`, `python`, `login_and_save_session`, the `/zoro` command, the activation/mode lifecycle, and all file/state CRUD wrappers. Native reasoning, skills, shell execution, file edits, and login-via-curl already cover those paths. `zoro-tool fetch` replaces the old fetch extension because it can enforce the same no-redirect SSRF policy without costing a tool schema; zoro still blocks the unsafe native `read` URL branch.
 
@@ -109,7 +108,7 @@ return await tools.new_subagent({
 
 For independent branches, use ompig-slim v0.3.3's codemode fan-out/fan-in shape: `await Promise.all([tools.new_subagent(...), tools.new_subagent(...)])`. Each branch returns the specialist's exact result.
 
-The role prompt declares the small role-specific zoro tool set. ompig-slim currently auto-activates extension tools in role children, and runtime `new_subagent` `tool` entries cannot hard-select extension tools. Zoro therefore uses the SDK's built-in `PrepareLoadout` extension point as a thin override: once a mass child activation would declare most zoro tools, those declarations are hidden from the provider while staying active and callable through `codemode`. This preserves the small child prompt and native role runtime; the per-role zoro boundary is prompt-guided rather than a hard runtime sandbox.
+Role prompts use only native tools plus `zoro-tool` CLI commands. Because zoro registers no extension tools, role children receive no zoro schemas even though ompig-slim auto-activates extension tools in children. The per-role boundary is prompt-guided rather than a hard runtime sandbox.
 
 ## Skills
 
@@ -134,12 +133,12 @@ scans/<scanId>/
   notes/ coverage/ egress/ artifacts/ signals/ candidates/ verdicts/
   attack-path/ degradation/ plan.json
   threat-models/<slug>.json
-  reports/vuln-NNNN.json     -> filed report (+ vuln-NNNN.md sibling; CVSS v3.1 computed)
+  reports/vuln-NNNN.json     -> filed report (+ vuln-NNNN.md sibling; CVSS v3.1 agent-scored)
   executive-summary.md       -> optional agent-written summary source
   final-report.json          -> automatic rolling report payload (+ .md, .sarif; includes metrics)
 ```
 
-The automatic final report embeds duration, main-session tokens/cost, and accumulated subagent usage parsed from session transcripts. Evidence grounding is fed by a `tool_result` hook that captures recent bash/scan/terminal output into `raw-output/` — filed evidence must quote it verbatim.
+The automatic final report embeds duration, main-session tokens/cost, and accumulated subagent usage parsed from session transcripts. Zoro does not capture raw command output or gate report files; agents are responsible for quoting reproducible evidence accurately in the guided report files.
 
 ## Guardrails
 
@@ -155,16 +154,15 @@ sandbox/                tools-apt.txt / tools-pip.txt / tempmail.py
 cmd/zoro/               standalone extension binary
 zoro/                   plugin assembly: Extension factory and host adapter
 internal/
-  tools/                3 deferred runtime/report handlers over the dispatch seam
+  tools/                automatic rolling final-report assembly
   store/                .zoro scan-workspace store + bound Scan handle
-  report/               typed report module, validation, transitions, renderers, CVSS/CWE
+  report/               typed report module, renderers, CVSS/CWE
   scope/                host-scope policy module
-  evidence/             evidence capture/retention/grounding
-  executor/             persistent terminal pool
+  evidence/             proof vocabulary for unfinished-gap disclosure
   session/              per-session scoping + agent-dir resolution
   prompt/               compact overlay builder + embedded skill/role/theme assets
   params/               leaf helpers
-scripts/smoke.py        fake-model E2E for overlay/deferred tools/native roles/workspace/reporting
+scripts/smoke.py        fake-model E2E for overlay/native roles/workspace/reporting/zero tools
 scripts/zoro_runtime.py dependency-free zoro-tool CLI implementation
 scripts/fetch-ompig-release.sh
 ```
@@ -210,7 +208,7 @@ scripts/bump-ompig.sh v0.4.0 0.4.0-zoro.1
 - **No Docker routing layer.** Execution is direct; the container created by `run.sh` is the boundary.
 - **ompig-slim remains the tool owner.** Zoro customizes behavior through extension points rather than replacing the base prompt, native tools, native skill system, or ordinary shell/file/web workflows.
 - **State root `.zoro/`**, scratch `/tmp/zoro-scratch`, target mount `/workspace`.
-- **No scan lifecycle ceremony.** There is no start/finish scan tool; the session owns one scan workspace, shutdown closes zoro terminals, and final-report artifacts are refreshed automatically.
+- **No scan lifecycle ceremony.** There is no start/finish scan tool; the session owns one scan workspace and final-report artifacts are refreshed automatically.
 - **Metrics** come from parsing ompig-slim JSONL transcripts.
 - **`NormalizePath`** applies UUID/OID segment rules before the numeric rule.
 - **Image `PATH` order** puts `/usr/local/bin` before `/opt/venv/bin`, so ProjectDiscovery's `httpx` wins over the pip `httpx` console script.

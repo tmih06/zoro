@@ -6,8 +6,8 @@ Usage: smoke.py <ompig-slim-binary> <zoro-extension-binary>
 Flow: the regular chat loop receives zoro's compact overlay and native
 loadout. Loading the plugin implicitly creates one scan workspace, target
 inference binds target.example to that session, bash runs `id`, the egress
-guard blocks a metadata-IP curl, codemode reaches deferred runtime/reporting
-tools, `zoro-tool` runs as a native CLI helper, native writes create scan-state files, specialists fan out in parallel,
+guard blocks a metadata-IP curl, `zoro-tool` runs scan/auth/interactive-terminal helpers as a native CLI,
+native writes create scan-state files and reports, specialists fan out in parallel,
 native mutation hooks refresh final-report artifacts automatically, and a second ordinary turn remains stable.
 """
 import http.server
@@ -80,14 +80,14 @@ class ModelServer(http.server.BaseHTTPRequestHandler):
             if probe_state is None:
                 with type(self).lock:
                     type(self).specialist_probe_state[branch] = "started"
-                delta, reason = self.codemode("const r=await tools.terminal({action:'list'});const v=typeof r==='string'?JSON.parse(r):r;return v.success===true?'ZORO_HIDDEN_CALL_OK':'ZORO_HIDDEN_CALL_FAIL:'+r;")
+                delta, reason = self.tool("bash", {"command": "zoro-tool terminal list"})
             else:
                 if probe_state == "started":
                     with type(self).lock:
-                        if "ZORO_HIDDEN_CALL_OK" in last:
+                        if "\"success\":true" in last or '"success":true' in last:
                             type(self).specialist_probe_state[branch] = True
                         else:
-                            type(self).failure = f"hidden zoro codemode probe failed in {branch}: {last[:300]}"
+                            type(self).failure = f"zoro-tool terminal probe failed in {branch}: {last[:300]}"
                 delta, reason = {"role": "assistant", "content": "RECON_SPECIALIST_OK"}, "stop"
             chunks = [
                 {"id": "zoro-smoke-child", "object": "chat.completion.chunk", "created": 0, "model": "zoro-smoke",
@@ -120,13 +120,17 @@ class ModelServer(http.server.BaseHTTPRequestHandler):
                     type(self).failure = f"native tool {tool} not offered in pentest loadout: {sorted(offered)[:20]}"
             if "SubagentWorkflow" in offered:
                 type(self).failure = "legacy SubagentWorkflow is still directly declared"
+            bash_tool = next((t for t in body.get("tools", []) if t["function"]["name"] == "bash"), {})
+            bash_props = ((bash_tool.get("function", {}).get("parameters", {}) or {}).get("properties", {}) or {})
+            if "run_in_background" not in bash_props:
+                type(self).failure = "native bash schema lost run_in_background"
             subagent = next((t for t in body.get("tools", []) if t["function"]["name"] == "new_subagent"), {})
             roles = (((subagent.get("function", {}).get("parameters", {}).get("properties", {}) or {}).get("role", {}) or {}).get("enum", []))
             if "@pentest-recon" not in roles:
                 type(self).failure = f"pentest roles missing from new_subagent schema: {roles}"
             zoro_direct = sorted(offered & ZORO_TOOLS)
             if zoro_direct:
-                type(self).failure = f"deferred zoro tools directly declared: {zoro_direct}"
+                type(self).failure = f"zoro tools directly declared: {zoro_direct}"
             m_dir = re.search(r"This session's workspace is `([^`]+)`", system_text)
             if not m_dir:
                 type(self).failure = "prompt did not expose the implicit scan workspace"
@@ -144,16 +148,14 @@ class ModelServer(http.server.BaseHTTPRequestHandler):
         elif stage == 2:
             if "out-of-scope" not in last:
                 type(self).failure = f"egress guard did not block metadata IP: {last[:300]}"
-            delta, reason = self.tool("tool_search", {"query": "terminal", "limit": 1})
+            delta, reason = self.tool("bash", {"command": "zoro-tool terminal spawn --session-id smoke --command cat"})
         elif stage == 3:
-            if "Loaded" not in last or "terminal" not in last:
-                type(self).failure = f"tool_search did not load terminal: {last[:400]}"
-            if "terminal" not in offered:
-                type(self).failure = f"terminal not declared after tool_search: {sorted(offered)}; result={last[:300]}"
-            delta, reason = self.codemode("return await tools.terminal({action:'list'});")
+            if '"success":true' not in last.replace(" ", "") or "zoro-smoke" not in last:
+                type(self).failure = f"zoro-tool terminal spawn failed: {last[:400]}"
+            delta, reason = self.tool("bash", {"command": "zoro-tool terminal send zoro-smoke SMOKE_INTERACTIVE_MARK >/dev/null; sleep 0.1; zoro-tool terminal read zoro-smoke; zoro-tool terminal kill zoro-smoke >/dev/null"})
         elif stage == 4:
-            if "success" not in last:
-                type(self).failure = f"deferred terminal through codemode failed: {last[:400]}"
+            if "SMOKE_INTERACTIVE_MARK" not in last:
+                type(self).failure = f"zoro-tool terminal post-spawn stdin round trip failed: {last[:400]}"
             if not type(self).scan_dir:
                 type(self).failure = "prompt did not expose scan dir"
                 scan_path = "/missing"
@@ -186,9 +188,15 @@ class ModelServer(http.server.BaseHTTPRequestHandler):
         elif stage == 6:
             if "error" in last.lower() or "permission denied" in last.lower():
                 type(self).failure = f"native coverage write failed: {last[:300]}"
-            report_args = json.dumps({
+            report = {
+                "id": "vuln-0001",
+                "findingClass": "dynamic",
+                "agent": "root",
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "2026-01-01T00:00:00.000Z",
                 "title": "Remote shell proof on login",
                 "description": "Login endpoint yields command execution.",
+                "severity": "high",
                 "impact": "Attacker gains shell; credentials and tokens extractable.",
                 "target": "target.example",
                 "technical_analysis": "Input reaches a shell command without sanitization.",
@@ -201,6 +209,8 @@ class ModelServer(http.server.BaseHTTPRequestHandler):
                 "confidence": "high",
                 "severity_change_conditions": "Would drop if the shell were sandboxed per-request with no data access.",
                 "fix_effort": "medium",
+                "cvss": 8.1,
+                "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
                 "verification_method": "exploited",
                 "endpoint": "/login", "method": "GET",
                 "cvss_breakdown": {
@@ -208,11 +218,15 @@ class ModelServer(http.server.BaseHTTPRequestHandler):
                     "user_interaction": "N", "scope": "U", "confidentiality": "H",
                     "integrity": "N", "availability": "N",
                 },
-            })
-            delta, reason = self.codemode(f"return await tools.create_vulnerability_report({report_args});")
+                "code_locations": [],
+                "http_exchange_ids": [],
+                "revisions": [],
+                "status": "confirmed",
+            }
+            delta, reason = self.tool("write", {"path": type(self).scan_dir + "/reports/vuln-0001.json", "content": json.dumps(report, indent=2)})
         elif stage == 7:
-            if "created" not in last and "report_id" not in last:
-                type(self).failure = f"report filing failed: {last[:400]}"
+            if "error" in last.lower() or "permission denied" in last.lower():
+                type(self).failure = f"native report write failed: {last[:400]}"
             coverage = {
                 "id": "cov-login-auth",
                 "surface": "/login",
@@ -280,8 +294,8 @@ def main():
     zoro_bin = pathlib.Path(sys.argv[2]).resolve()
     manifest = extension_manifest(binary, zoro_bin)
     ZORO_TOOLS.update(manifest.get("tools", []))
-    if len(ZORO_TOOLS) != 3:
-        raise RuntimeError(f"expected 3 deferred zoro tools from validation, got {len(ZORO_TOOLS)}")
+    if len(ZORO_TOOLS) != 0:
+        raise RuntimeError(f"expected zero zoro extension tools from validation, got {len(ZORO_TOOLS)}")
     if "session_start" in manifest.get("handlers", []):
         raise RuntimeError("zoro must not register a session_start handler")
     if manifest.get("commands"):
@@ -396,10 +410,10 @@ def main():
                 ModelServer.failure = "pentest-recon native role child never reached the model; result=" + ModelServer.specialist_result
             elif actual_child_zoro or ModelServer.specialist_tools != expected_child_native or not ModelServer.specialist_has_skill:
                 ModelServer.failure = f"specialist loadout/skill mismatch: tools={sorted(ModelServer.specialist_tools)} zoro={sorted(actual_child_zoro)} skill={ModelServer.specialist_has_skill}"
-            elif "Role-scoped zoro tools" not in ModelServer.specialist_prompt or "codemode" not in ModelServer.specialist_prompt:
+            elif "zoro-tool terminal" not in ModelServer.specialist_prompt or "zoro has no extension tools" not in ModelServer.specialist_prompt:
                 ModelServer.failure = "pentest role system prompt was not applied"
             elif not ModelServer.failure and sorted(k for k, v in ModelServer.specialist_probe_state.items() if v is True) != ["one", "two"]:
-                ModelServer.failure = f"hidden zoro codemode probe incomplete: {ModelServer.specialist_probe_state}"
+                ModelServer.failure = f"zoro-tool terminal probe incomplete: {ModelServer.specialist_probe_state}"
 
             ok = not ModelServer.failure
             if not ok:
@@ -425,8 +439,8 @@ def main():
             if not ok:
                 raise SystemExit(1)
             print(
-                "zoro smoke: regular-chat overlay, implicit scan workspace, target inference, native tool retention, tool_search/codemode deferred access, "
-                "egress guard, zoro-tool CLI helpers, native scan-state files, report filing, native parallel specialist roles, automatic final report: OK "
+                "zoro smoke: regular-chat overlay, implicit scan workspace, target inference, native tool retention, "
+                "egress guard, zoro-tool CLI helpers, native scan-state/report files, interactive terminal CLI, native parallel specialist roles, automatic final report: OK "
                 f"(system_prompt={ModelServer.prompt_chars} chars, direct_tools={ModelServer.offered_count}, "
                 f"zoro_direct={ModelServer.zoro_direct_count})"
             )

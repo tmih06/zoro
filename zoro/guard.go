@@ -27,6 +27,10 @@ func guardToolCall(b session.BoundScope, toolName string, input map[string]any) 
 		return false, ""
 	}
 	cmd, _ := input["command"].(string)
+	return guardShellCommand(b, cmd, "Bash command")
+}
+
+func guardShellCommand(b session.BoundScope, cmd, label string) (bool, string) {
 	if reason := dangerousCommandReason(cmd); reason != "" {
 		return true, "Blocked by scan safety guardrail: " + reason
 	}
@@ -44,7 +48,7 @@ func guardToolCall(b session.BoundScope, toolName string, input map[string]any) 
 		}
 		if !zoroFetchCommand(cmd) {
 			if violations := bound.Scope().CommandViolations(cmd); len(violations) > 0 {
-				return true, fmt.Sprintf("Bash command references out-of-scope host(s): %s. Scope is the scan target(s) plus public egress infrastructure declared in scan egress JSON.", strings.Join(violations, ", "))
+				return true, fmt.Sprintf("%s references out-of-scope host(s): %s. Scope is the scan target(s) plus public egress infrastructure declared in scan egress JSON.", label, strings.Join(violations, ", "))
 			}
 		}
 	}

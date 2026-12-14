@@ -1,19 +1,16 @@
 package tools
 
 // Runtime glue that ompig-slim does not already provide: automatic rolling
-// final reports and a persistent interactive terminal. Scan, fetch,
-// verification, egress, and TOTP helpers live in scripts/zoro_runtime.py.
+// final reports. Scan, fetch, verification, interactive terminal, egress,
+// and TOTP helpers live in scripts/zoro_runtime.py or scan-state JSON.
 
 import (
-	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/tmih06/zoro/internal/evidence"
-	"github.com/tmih06/zoro/internal/executor"
 	"github.com/tmih06/zoro/internal/params"
 	"github.com/tmih06/zoro/internal/report"
 	"github.com/tmih06/zoro/internal/store"
@@ -166,68 +163,6 @@ func degradationToAny(degs []store.Degradation) []any {
 	return out
 }
 
-// --- terminal ------------------------------------------------------------------
-
-// terminalAction implements the terminal tool over an executor.Executor.
-func terminalAction(ex executor.Executor, owner, action, sessionID, input, command string) map[string]any {
-	if action == "" {
-		action = "spawn"
-	}
-	switch action {
-	case "list":
-		rows := []map[string]any{}
-		for _, info := range ex.ListTerminals(owner) {
-			rows = append(rows, map[string]any{
-				"id": info.ID, "created_at": info.CreatedAt, "last_used": info.LastUsed, "buffer_size": info.BufferSize,
-			})
-		}
-		return map[string]any{"success": true, "sessions": rows}
-	case "spawn":
-		if command == "" {
-			command = "bash"
-		}
-		info, err := ex.SpawnTerminal(owner, command)
-		if err != nil {
-			if errors.Is(err, executor.ErrTerminalLimit) {
-				return map[string]any{"success": false, "error": "Terminal limit reached (8). Kill an existing terminal before spawning another."}
-			}
-			return map[string]any{"success": false, "error": "terminal spawn failed: " + err.Error()}
-		}
-		return map[string]any{
-			"success": true, "session_id": info.ID,
-			"message": fmt.Sprintf("Session %s spawned. Use send/read to interact.", info.ID),
-		}
-	}
-	switch action {
-	case "send":
-		if input == "" {
-			return map[string]any{"success": false, "error": "input is required for send"}
-		}
-		if err := ex.SendTerminal(owner, sessionID, input); err != nil {
-			if errors.Is(err, executor.ErrTerminalNotFound) {
-				return map[string]any{"success": false, "error": fmt.Sprintf("Session '%s' not found. Use list to see active sessions.", sessionID)}
-			}
-			return map[string]any{"success": false, "error": err.Error()}
-		}
-		return map[string]any{"success": true, "session_id": sessionID, "message": "Input sent"}
-	case "read":
-		out, err := ex.ReadTerminal(owner, sessionID)
-		if err != nil {
-			return map[string]any{"success": false, "error": fmt.Sprintf("Session '%s' not found. Use list to see active sessions.", sessionID)}
-		}
-		if out == "" {
-			out = "(no output)"
-		}
-		return map[string]any{"success": true, "session_id": sessionID, "output": out}
-	case "kill":
-		if err := ex.KillTerminal(owner, sessionID); err != nil {
-			return map[string]any{"success": false, "error": fmt.Sprintf("Session '%s' not found. Use list to see active sessions.", sessionID)}
-		}
-		return map[string]any{"success": true, "session_id": sessionID, "message": "Session killed"}
-	}
-	return map[string]any{"success": false, "error": fmt.Sprintf("Unknown action '%s'", action)}
-}
-
 func openFollowUpRows(open []store.CoverageEntry) []report.OpenFollowUpRow {
 	out := make([]report.OpenFollowUpRow, 0, len(open))
 	for _, e := range open {
@@ -246,27 +181,4 @@ func unfiledRows(notes []store.Note) []report.UnfiledFindingRow {
 		out = append(out, report.UnfiledFindingRow{NoteID: n.ID, Title: n.Title})
 	}
 	return out
-}
-
-func regTerminal(reg registrar, ex executor.Executor) {
-	reg.Tool("terminal", "Terminal", `Run commands in a persistent interactive shell session — for SSH, nc, msfconsole, python REPLs, and other stateful tools.
-
-Unlike bash (one-shot), terminal keeps a session alive across calls. Use session_id to send input to an existing session, or omit to spawn a new one. Sessions run inside the zoro container.
-
-Actions:
-- spawn (default): start a new session, return its id
-- send: write input to a session (session_id + input required)
-- read: drain the session's output buffer (session_id required)
-- kill: terminate a session (session_id required)
-- list: show all active sessions`,
-		objSchema(map[string]any{
-			"action":     enumProp("What to do (default: spawn).", "spawn", "send", "read", "kill", "list"),
-			"session_id": sProp("Session id for send/read/kill."),
-			"input":      sProp("Input to write for send (newline appended automatically)."),
-			"command":    sProp("Command to run for spawn (default: bash)."),
-		}),
-		func(c Call) string {
-			owner := c.RootStore().StateRoot()
-			return c.JSON(terminalAction(ex, owner, c.Str("action"), strings.TrimSpace(c.Str("session_id")), c.Str("input"), c.Str("command")))
-		})
 }

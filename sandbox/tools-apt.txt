@@ -64,6 +64,7 @@ foremost
 
 # --- runtime / scripting ---
 util-linux
+tmux
 python3
 ruby
 perl
