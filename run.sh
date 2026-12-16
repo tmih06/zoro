@@ -110,7 +110,7 @@ fi
 env_args=()
 while IFS= read -r key; do
   case "$key" in
-    HOME|HOSTNAME|OLDPWD|PATH|PWD|SHLVL|TERM|_) continue ;;
+    HOME|HOSTNAME|OLDPWD|PATH|PWD|SHLVL|TERM|TMPDIR|XDG_RUNTIME_DIR|_) continue ;;
   esac
   env_args+=(-e "$key")
 done < <(compgen -e)

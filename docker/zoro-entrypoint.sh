@@ -10,6 +10,19 @@ set -euo pipefail
 # httpx console script in /opt/venv/bin (belt-and-braces alongside the
 # image ENV PATH order).
 export PATH="/usr/local/bin:/opt/venv/bin:${PATH}"
+# Host runtime directories are meaningless inside the container. PiG uses
+# XDG_RUNTIME_DIR (or TMPDIR) for extension sockets, so drop unusable values
+# rather than trying to create the host's /run/user or macOS temp path.
+if [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then
+  if [[ ! -d "$XDG_RUNTIME_DIR" || ! -O "$XDG_RUNTIME_DIR" || ! -w "$XDG_RUNTIME_DIR" ]]; then
+    unset XDG_RUNTIME_DIR
+  fi
+fi
+if [[ -n "${TMPDIR:-}" ]]; then
+  if [[ ! -d "$TMPDIR" || ! -w "$TMPDIR" ]]; then
+    unset TMPDIR
+  fi
+fi
 # Refresh zoro-owned role/skill/theme assets before ompig-slim loads
 # role settings and its subagent registry. This also migrates persistent zoro-home volumes.
 if [[ "${ZORO_SKIP_ASSET_INSTALL:-0}" != "1" ]]; then

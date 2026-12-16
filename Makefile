@@ -27,6 +27,7 @@ test:
 	bash scripts/with-sdk.sh $(GO) test ./...
 	python3 scripts/test_zoro_runtime.py
 	python3 scripts/test_agent_assets.py
+	python3 scripts/test_entrypoint.py
 
 vet:
 	bash scripts/with-sdk.sh $(GO) vet ./...
