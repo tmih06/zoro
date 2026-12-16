@@ -494,13 +494,6 @@ def iso_now():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:23] + "Z"
 
 
-def parse_iso(text):
-    try:
-        return datetime.strptime(text, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc).timestamp()
-    except (TypeError, ValueError):
-        return 0.0
-
-
 def read_json_rows(scan_dir, bucket):
     rows = []
     root = os.path.join(scan_dir, bucket)
@@ -688,9 +681,6 @@ def render_final_markdown(payload):
     lines = [
         "# Security Penetration Test Report", "",
         "**Target:** " + str(payload.get("target") or "unknown"),
-        "**Scan ID:** " + str(payload.get("scan_id") or "unknown"),
-        "**Mode:** " + str(payload.get("scan_mode") or "unknown"),
-        "**Started:** " + str(payload.get("started_at") or "unknown"),
         "**Finished:** " + str(payload.get("finished_at") or "unknown"), "",
         "## Executive Summary", "", payload.get("executive_summary", ""), "",
         f"## Findings ({len(findings)})", "",
@@ -774,8 +764,7 @@ def render_sarif(payload):
                                          "rules": [rules[x] for x in order]}},
                      "taxonomies": [{"taxon": [{"id": x, "name": y} for x, y in OWASP_TAXA], "name": "OWASP", "version": "2021"}],
                      "results": results,
-                     "properties": {"scan_id": payload.get("scan_id"), "target": payload.get("target"),
-                                    "scan_mode": payload.get("scan_mode")}}]}
+                     "properties": {"target": payload.get("target")}}]}
     return json.dumps(log, indent=2)
 
 
@@ -789,6 +778,7 @@ def cmd_report(a):
         return emit({"success": True, "written": False, "reason": "no report input"})
     findings = [r for r in reports_all if status_confirmed(r)]
     disproven = [r for r in reports_all if not status_confirmed(r)]
+    target = next((report_text(r, "target") for r in findings if report_text(r, "target")), "")
     report_titles = {normalize_title(r.get("title", "")) for r in findings}
     unfiled = [n for n in notes if n.get("category") == "findings" and
                PROOF_RE.search(str(n.get("title", "")) + "\n" + str(n.get("content", ""))) and
@@ -807,23 +797,16 @@ def cmd_report(a):
             summary = text
             break
     main, sub, sub_runs, sub_ms = collect_metrics(a.session_file)
-    duration = None
-    started = parse_iso(a.started_at)
-    if started:
-        duration = int(datetime.now(timezone.utc).timestamp() - started + 0.5)
     payload = {
         "coverage": coverage, "degradations": degradations,
         "disproven_findings": [{"id": r.get("id", ""), "reason": r.get("status_reason"),
                                 "status": r.get("status"), "title": r.get("title", "")} for r in disproven] or None,
         "executive_summary": summary, "findings": findings, "finished_at": iso_now(),
         "incomplete": incomplete,
-        "metrics": {"duration_seconds": duration,
-                    "main_session_cost": main["costTotal"] or None, "main_session_tokens": main["totalTokens"] or None,
+        "metrics": {"main_session_cost": main["costTotal"] or None, "main_session_tokens": main["totalTokens"] or None,
                     "subagent_cost": sub["costTotal"] or None, "subagent_duration_ms": sub_ms or None,
                     "subagent_runs": sub_runs, "subagent_tokens": sub["totalTokens"] or None},
-        "open_follow_ups": open_rows,
-        "scan_id": a.scan_id or None, "scan_mode": a.scan_mode or None,
-        "started_at": a.started_at or None, "target": a.target or None,
+        "open_follow_ups": open_rows, "target": target or None,
     }
     if incomplete is None:
         payload.pop("incomplete")
@@ -881,10 +864,6 @@ def main():
     s = sub.add_parser("report")
     s.add_argument("scan_dir")
     s.add_argument("--session-file", default="")
-    s.add_argument("--scan-id", default="")
-    s.add_argument("--target", default="")
-    s.add_argument("--scan-mode", default="")
-    s.add_argument("--started-at", default="")
     s.add_argument("--summary", default="")
     s.set_defaults(fn=cmd_report)
     s = sub.add_parser("totp")

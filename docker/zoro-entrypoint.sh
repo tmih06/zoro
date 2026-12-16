@@ -11,6 +11,17 @@ set -euo pipefail
 # httpx console script in /opt/venv/bin (belt-and-braces alongside the
 # image ENV PATH order).
 export PATH="/usr/local/bin:/opt/venv/bin:${PATH}"
+# run.sh starts the container as root with the caller's UID/GID so every file
+# created in the bind-mounted workspace belongs to the host user. Normalize
+# ownership of the workspace and persisted ~/.pi volume, then drop privileges.
+if [[ "$(id -u)" == "0" && -n "${ZORO_HOST_UID:-}" ]]; then
+  host_gid="${ZORO_HOST_GID:-$ZORO_HOST_UID}"
+  mkdir -p /home/agent/.pi /tmp/zoro-scratch /workspace
+  chown -R "$ZORO_HOST_UID:$host_gid" /workspace /home/agent/.pi /tmp/zoro-scratch 2>/dev/null || true
+  chown "$ZORO_HOST_UID:$host_gid" /home/agent 2>/dev/null || true
+  export HOME=/home/agent
+  exec setpriv --reuid="$ZORO_HOST_UID" --regid="$host_gid" --clear-groups "$0" "$@"
+fi
 # Host runtime directories are meaningless inside the container. PiG uses
 # XDG_RUNTIME_DIR (or TMPDIR) for extension sockets, so drop unusable values
 # rather than trying to create the host's /run/user or macOS temp path.

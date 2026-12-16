@@ -157,15 +157,20 @@ class RuntimeCliTest(unittest.TestCase):
                 "cwe": "CWE-78", "cvss": 8.6, "target": "https://example.com", "endpoint": "https://example.com/x",
                 "method": "GET", "description": "desc", "evidence": "uid=0(root)", "createdAt": "2026-01-01T00:00:01.000Z"
             }))
-            out = self.run_cli("report", str(scan), "--scan-id", "scan-test", "--target", "example.com",
-                               "--scan-mode", "quick", "--started-at", "2026-01-01T00:00:00.000Z")
+            out = self.run_cli("report", str(scan))
             self.assertTrue(out["written"])
             payload = json.loads((scan / "final-report.json").read_text())
             self.assertEqual(len(payload["findings"]), 1)
             self.assertEqual(payload["findings"][0]["cvss"], 8.6)
+            self.assertEqual(payload["target"], "https://example.com")
+            self.assertNotIn("scan_id", payload)
+            self.assertNotIn("scan_mode", payload)
+            self.assertNotIn("started_at", payload)
             self.assertIn("incomplete", payload)
             self.assertIn("disproven_findings", payload)
-            self.assertIn("uid=0(root)", (scan / "final-report.md").read_text() + (scan / "final-report.sarif").read_text())
+            markdown = (scan / "final-report.md").read_text()
+            self.assertNotIn("Scan ID", markdown)
+            self.assertIn("uid=0(root)", markdown + (scan / "final-report.sarif").read_text())
             sarif = json.loads((scan / "final-report.sarif").read_text())
             self.assertEqual(sarif["version"], "2.1.0")
             self.assertEqual(sarif["runs"][0]["results"][0]["ruleId"], "CWE-78")

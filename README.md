@@ -55,7 +55,7 @@ When ompig-slim opens, chat normally and name the target plus depth:
 target.example, standard depth
 ```
 
-Depth selects the matching `scan_modes` reference: `quick`, `standard` (default), `deep`, or `diff` (white-box, scoped to a change). The workspace is the mounted `.zoro/` folder itself: the agent records the target/depth in `active.json`, and resuming or restarting in the same folder reuses the same workspace state. Zoro refreshes `final-report.json/.md/.sarif` automatically when workspace state exists and uses `executive-summary.md` when the agent writes one.
+Depth selects the matching `scan_modes` reference: `quick`, `standard` (default), `deep`, or `diff` (white-box, scoped to a change). The workspace is the mounted `.zoro/` folder itself; resuming or restarting in the same folder reuses the same workspace files. Zoro refreshes `final-report.json/.md/.sarif` automatically when workspace state exists and uses `executive-summary.md` when the agent writes one.
 
 ## CLI helpers
 
@@ -132,23 +132,22 @@ At runtime `zoro-install-assets` materializes them as one native ompig-slim skil
 
 `SKILL.md` is an index and operating discipline. Agents read only the reference matching the immediate scan mode, vulnerability class, protocol, framework, tool, or state file.
 
-## Scan state and reports
+## Workspace files and reports
 
-The workspace is the host `.zoro/` folder itself, mounted at `/workspace` in the container. There is no nested session/scan directory: every bucket lives directly at the workspace root with `0700` directories, atomic writes, and symlink refusals.
+The workspace is the host `.zoro/` folder itself, mounted at `/workspace` in the container. There is no nested session/scan directory or metadata file: every bucket lives directly at the workspace root.
 
 ```text
-active.json                  -> { scanId, target, scanMode, startedAt }
 notes/ coverage/ egress/ artifacts/ signals/ candidates/ verdicts/
 attack-path/ degradation/ threat-models/ reports/ plan.json
 executive-summary.md         -> optional agent-written summary source
 final-report.json            -> rolling report payload (+ .md, .sarif, metrics)
 ```
 
-The final report embeds duration, main-session tokens/cost, and accumulated subagent usage parsed from session transcripts. Agents quote reproducible evidence accurately in the guided report files.
+The final report embeds main-session tokens/cost and accumulated subagent usage parsed from session transcripts. Agents quote reproducible evidence accurately in the guided report files.
 
 ## Guardrails
 
-Zoro blocks destructive shell commands and the unsafe native `read` URL branch. Once `active.json` carries the operator-named target (or the first `zoro-tool scan` binds it), it also blocks out-of-scope egress while preserving normal native file, search, edit, shell, and web workflows.
+Zoro blocks destructive shell commands, restricted metadata/internal hosts, and the unsafe native `read` URL branch. Within a session, the first structured `zoro-tool scan` target becomes the scope boundary for later commands, alongside public egress infrastructure declared in `egress/`; normal native file, search, edit, shell, and web workflows remain available.
 
 ## Layout
 
@@ -160,7 +159,7 @@ sandbox/                  tools-apt.txt / tools-pip.txt / tempmail.py
 cmd/zoro/                 standalone extension binary
 zoro/                     plugin assembly and host adapter
 internal/
-  store/                  direct workspace state store and bound scan handle
+  store/                  workspace egress declaration reader and scope helper
   scope/                  host-scope policy module
   prompt/assets/          overlay.md + role/skill/theme assets installed into ompig-slim
 scripts/smoke.py          fake-model E2E for overlay, roles, workspace, reporting

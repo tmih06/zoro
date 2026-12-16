@@ -354,6 +354,7 @@ RUN chmod 755 /usr/local/bin/zoro-entrypoint /opt/zoro/zoro /usr/local/bin/ompig
     && printf '#!/bin/sh\nexec /opt/venv/bin/python3 /opt/zoro/agent-assets.py --asset-root /opt/zoro/assets "$@"\n' > /usr/local/bin/zoro-install-assets \
     && chmod 755 /usr/local/bin/zoro-tool /usr/local/bin/zoro-install-assets \
     && mkdir -p /workspace /tmp/zoro-scratch \
+    && chmod 1777 /tmp/zoro-scratch \
     && HOME=/home/agent zoro-install-assets \
     && HOME=/home/agent ompig-slim install /opt/zoro/zoro \
     && chown -R agent:agent /home/agent /workspace /tmp/zoro-scratch

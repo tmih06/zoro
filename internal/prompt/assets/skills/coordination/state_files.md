@@ -24,11 +24,10 @@ $SCAN_DIR/
   threat-models/  shared target models and amendments
   reports/        filed findings, one JSON plus one Markdown per report
   egress/         public third-party proxy/OOB egress declarations
-  active.json     workspace metadata: target, scanMode, startedAt, scanId
   executive-summary.md  optional operator-facing final summary source
 ```
 
-`active.json` carries workspace metadata and is read by the scope guard and rolling reports. Keep `target` and `scanMode` current when the operator names them; omit unknown fields.
+There is no session or scan metadata file: the workspace is plain files directly under `$SCAN_DIR`.
 
 ## Core rules
 
@@ -36,7 +35,7 @@ $SCAN_DIR/
 2. Set `agent` to your role/session label when known (`root`, `pentest-recon`, `pentest-hunter`, `pentest-validator`, `pentest-privesc`, `pentest-pivot`, or `pentest-reporter`).
 3. Prefer editing an existing coverage/report/candidate entry over writing a duplicate.
 4. Every `needs_follow_up`, `ruled_out`, or `not_applicable` coverage closure needs concrete evidence.
-5. Zoro automatically parses these files into rolling `final-report.*` artifacts. Invalid JSON is ignored, so validate mentally before writing and reread important files afterward. If `executive-summary.md` exists in the scan root, its text becomes the final report executive summary.
+5. Zoro automatically parses these files into rolling `final-report.*` artifacts. Invalid JSON is ignored, so validate mentally before writing and reread important files afterward. If `executive-summary.md` exists in the workspace root, its text becomes the final report executive summary.
 6. Use native file tools only for data. Runtime helpers are container commands: `zoro-tool scan|fetch|terminal|verify-sqli|verify-ssti|verify-path-traversal|verify-timing|diff-probe|totp`; zoro invokes `zoro-tool report` automatically. Reports are also native files. Use `bash` with `run_in_background: true` for ordinary non-blocking jobs and `zoro-tool terminal` only for post-spawn interactive stdin.
 
 ## Notes — `notes/<note-id>.json`

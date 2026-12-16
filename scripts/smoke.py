@@ -5,8 +5,8 @@ Usage: smoke.py <ompig-slim-binary> <zoro-extension-binary>
 
 Flow: the regular chat loop receives zoro's overlay via ompig-slim's native
 --append-system-prompt flag and the installed native skill/role assets. The
-workspace is the current directory, the agent records active.json, bash runs
-`id`, the egress guard blocks a metadata-IP curl, `zoro-tool` runs
+workspace is the current directory, bash runs `id`, the guard blocks a
+metadata-IP curl, `zoro-tool` runs
 scan/auth/interactive-terminal helpers as a native CLI, native writes create
 workspace-state files and reports, specialists fan out in parallel, mutation
 hooks refresh final-report artifacts automatically, and a second ordinary turn
@@ -135,7 +135,7 @@ class ModelServer(http.server.BaseHTTPRequestHandler):
                 type(self).failure = f"zoro tools directly declared: {zoro_direct}"
             if not type(self).scan_dir:
                 type(self).failure = "smoke workspace root was not configured"
-            delta, reason = self.tool("bash", {"command": "id && zoro-tool scan --help | head -1 && zoro-tool totp JBSWY3DPEHPK3PXP && printf '%s\\n' '{\"target\":\"target.example\",\"scanMode\":\"standard\",\"startedAt\":\"2026-01-01T00:00:00.000Z\"}' > active.json"})
+            delta, reason = self.tool("bash", {"command": "id && zoro-tool scan --help | head -1 && zoro-tool totp JBSWY3DPEHPK3PXP"})
         elif stage == 1:
             m = re.search(r"uid=\d+\([^)]*\) gid=\d+\([^)]*\)", last)
             type(self).uid_line = m.group(0) if m else "uid=0(root) gid=0(root) groups=0(root)"
@@ -143,7 +143,7 @@ class ModelServer(http.server.BaseHTTPRequestHandler):
                 type(self).failure = f"bash or zoro-tool CLI output missing: {last[:500]}"
             delta, reason = self.tool("bash", {"command": "curl -s https://169.254.169.254/latest/meta-data/"})
         elif stage == 2:
-            if "out-of-scope" not in last:
+            if "metadata/internal" not in last:
                 type(self).failure = f"egress guard did not block metadata IP: {last[:300]}"
             delta, reason = self.tool("bash", {"command": "zoro-tool terminal spawn --session-id smoke --command cat"})
         elif stage == 3:
@@ -442,6 +442,9 @@ def main():
                 if len(payload.get("findings", [])) != 1:
                     ok = False
                     print(f"SMOKE FAIL findings={payload.get('findings')}", file=sys.stderr)
+                if "scan_id" in payload or any(p.name != "final-report.json" for p in root.glob("*.json")):
+                    ok = False
+                    print("SMOKE FAIL scan metadata leaked into workspace/report", file=sys.stderr)
                 if not finals[0].with_name("final-report.sarif").exists():
                     ok = False
                     print("SMOKE FAIL final-report.sarif missing", file=sys.stderr)

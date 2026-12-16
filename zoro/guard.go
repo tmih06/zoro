@@ -4,13 +4,14 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/tmih06/zoro/internal/scope"
 )
 
 // guardToolCall is the always-on tool boundary for the zoro harness. Ordinary
 // ompig-slim tools remain normal; zoro only blocks unsafe URL/shell work and
-// out-of-scope egress while a scan is bound.
+// out-of-scope egress once a structured scan target is seen in this session.
 func guardToolCall(w Workspace, toolName string, input map[string]any) (bool, string) {
 	if toolName == "read" {
 		path, _ := input["path"].(string)
@@ -29,39 +30,65 @@ func guardToolCall(w Workspace, toolName string, input map[string]any) (bool, st
 	return guardShellCommand(w, cmd, "Bash command")
 }
 
+var workspaceTargets sync.Map // workspace root -> first structured scan target (session memory only)
+
+func boundWorkspaceTarget(root string) string {
+	if value, ok := workspaceTargets.Load(root); ok {
+		target, _ := value.(string)
+		return target
+	}
+	return ""
+}
+
+func bindWorkspaceTarget(root, target string) string {
+	value, _ := workspaceTargets.LoadOrStore(root, target)
+	bound, _ := value.(string)
+	return bound
+}
+
 func guardShellCommand(w Workspace, cmd, label string) (bool, string) {
 	if reason := dangerousCommandReason(cmd); reason != "" {
 		return true, "Blocked by scan safety guardrail: " + reason
 	}
+	if hosts := restrictedCommandHosts(cmd); len(hosts) > 0 {
+		return true, fmt.Sprintf("Blocked by scan safety guardrail: %s references restricted metadata/internal host(s): %s.", label, strings.Join(hosts, ", "))
+	}
+	target := boundWorkspaceTarget(w.Root)
 	scanTarget := zoroScanTarget(cmd)
-	bound, err := w.Store.BoundScan()
-	if err != nil && scanTarget != "" {
-		if _, ensureErr := w.Store.EnsureScan(); ensureErr == nil {
-			bound, err = w.Store.BoundScan()
+	if scanTarget != "" {
+		if target == "" {
+			target = bindWorkspaceTarget(w.Root, scanTarget)
+		} else if !w.Store.ScopeForTarget(target).Permits(scanTarget) {
+			return true, fmt.Sprintf("scan target is outside this session's authorized scope (%s); use the authorized target or start a new session for a different target", target)
 		}
 	}
-	if err == nil {
-		if bound.Record() != nil && strings.TrimSpace(bound.Record().Target) == "" && scanTarget != "" {
-			_ = w.Store.SetScanTargetIfEmpty(scanTarget)
-			if updated, updateErr := w.Store.BoundScan(); updateErr == nil {
-				bound = updated
-			}
-		}
-		if scanTarget != "" && !bound.Scope().Permits(scanTarget) {
-			return true, fmt.Sprintf("scan target is outside this workspace's authorized scope (%s); use the authorized target or start a new workspace for a different target", bound.Record().Target)
-		}
-		if !zoroFetchCommand(cmd) {
-			if violations := bound.Scope().CommandViolations(cmd); len(violations) > 0 {
-				return true, fmt.Sprintf("%s references out-of-scope host(s): %s. Scope is the scan target(s) plus public egress infrastructure declared in scan egress JSON.", label, strings.Join(violations, ", "))
-			}
+	if target != "" && !zoroFetchCommand(cmd) {
+		if violations := w.Store.ScopeForTarget(target).CommandViolations(cmd); len(violations) > 0 {
+			return true, fmt.Sprintf("%s references out-of-scope host(s): %s. Scope is the scan target(s) plus public egress infrastructure declared in scan egress JSON.", label, strings.Join(violations, ", "))
 		}
 	}
 	return false, ""
 }
 
-// zoroScanTarget preserves the former scan extension's scope boundary: the first
-// structured scan target becomes this session's target when target inference
-// has not already done so. The CLI grammar is `zoro-tool scan MODE TARGET`.
+var restrictedHosts = map[string]bool{
+	"169.254.169.254":          true,
+	"metadata.google.internal": true,
+	"100.100.2.136":            true,
+}
+
+func restrictedCommandHosts(cmd string) []string {
+	var out []string
+	for _, raw := range scope.HostsInCommand(cmd) {
+		host := scope.NormalizeHost(raw)
+		if restrictedHosts[host] {
+			out = append(out, host)
+		}
+	}
+	return out
+}
+
+// zoroScanTarget extracts the explicit target from `zoro-tool scan MODE TARGET`.
+// The first structured scan target becomes this session's scope boundary.
 func zoroScanTarget(cmd string) string {
 	tokens, safe := simpleShellTokens(cmd)
 	if !safe || len(tokens) < 4 || tokens[0] != "zoro-tool" || tokens[1] != "scan" {

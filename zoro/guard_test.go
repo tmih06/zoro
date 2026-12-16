@@ -1,6 +1,7 @@
 package zoro
 
 import (
+	"os"
 	"strings"
 	"testing"
 
@@ -8,62 +9,66 @@ import (
 	"github.com/tmih06/zoro/internal/store"
 )
 
-func testBoundScope(t *testing.T) (Workspace, *store.Store) {
+func testWorkspace(t *testing.T) Workspace {
 	t.Helper()
 	root := t.TempDir()
-	st := store.NewStore(root)
-	return Workspace{Root: root, Store: st}, st
+	return Workspace{Root: root, Store: store.NewStore(root)}
 }
 
 func TestGuardTable(t *testing.T) {
-	b, st := testBoundScope(t)
-	if blocked, _ := guardToolCall(b, "bash", map[string]any{"command": "id"}); blocked {
+	w := testWorkspace(t)
+	if blocked, _ := guardToolCall(w, "bash", map[string]any{"command": "id"}); blocked {
 		t.Fatal("normal bash must pass without a scan")
 	}
-	if blocked, _ := guardToolCall(b, "write", nil); blocked {
-		t.Fatal("tool_call guard must not duplicate scan-state gating")
+	if blocked, _ := guardToolCall(w, "write", nil); blocked {
+		t.Fatal("tool_call guard must not duplicate workspace-state gating")
 	}
-	if blocked, reason := guardToolCall(b, "read", map[string]any{"path": "https://example.com/docs"}); !blocked || !strings.Contains(reason, "zoro-tool fetch") {
+	if blocked, reason := guardToolCall(w, "read", map[string]any{"path": "https://example.com/docs"}); !blocked || !strings.Contains(reason, "zoro-tool fetch") {
 		t.Fatalf("external read URL must route to zoro-tool fetch: %v %q", blocked, reason)
 	}
-	if blocked, reason := guardToolCall(b, "read", map[string]any{"path": "http://169.254.169.254/latest/meta-data"}); !blocked || !strings.Contains(reason, "metadata/internal") {
+	if blocked, reason := guardToolCall(w, "read", map[string]any{"path": "http://169.254.169.254/latest/meta-data"}); !blocked || !strings.Contains(reason, "metadata/internal") {
 		t.Fatalf("metadata read URL must be blocked: %v %q", blocked, reason)
 	}
-	if blocked, reason := guardToolCall(b, "bash", map[string]any{"command": "rm -rf /etc"}); !blocked || !strings.Contains(reason, "guardrail") {
+	if blocked, reason := guardToolCall(w, "bash", map[string]any{"command": "rm -rf /etc"}); !blocked || !strings.Contains(reason, "guardrail") {
 		t.Fatalf("dangerous bash: %v %q", blocked, reason)
 	}
-	if blocked, _ := guardToolCall(b, "bash", map[string]any{"command": "curl https://evil.com"}); blocked {
-		t.Fatal("egress rules do not apply until a scan is started")
+	if blocked, reason := guardToolCall(w, "bash", map[string]any{"command": "curl https://169.254.169.254/latest/meta-data/"}); !blocked || !strings.Contains(reason, "metadata/internal") {
+		t.Fatalf("metadata bash must be blocked without any scan metadata: %v %q", blocked, reason)
 	}
-	if _, err := st.EnsureScan(); err != nil {
-		t.Fatal(err)
+	if blocked, _ := guardToolCall(w, "bash", map[string]any{"command": "curl https://evil.example"}); blocked {
+		t.Fatal("egress rules do not apply until a scan target is seen")
 	}
-	if blocked, _ := guardToolCall(b, "bash", map[string]any{"command": "zoro-tool scan nmap scan-first.example --top-ports 100"}); blocked {
-		t.Fatal("first structured scan should bind its target and pass")
+	if blocked, reason := guardToolCall(w, "bash", map[string]any{"command": "zoro-tool scan nmap scan-first.example --top-ports 100"}); blocked {
+		t.Fatalf("first structured scan should bind its target and pass: %q", reason)
 	}
-	if got := st.ActiveScan().Target; got != "scan-first.example" {
-		t.Fatalf("structured scan did not bind target: %q", got)
+	if got := boundWorkspaceTarget(w.Root); got != "scan-first.example" {
+		t.Fatalf("structured scan did not bind in-memory target: %q", got)
 	}
-	if blocked, _ := guardToolCall(b, "bash", map[string]any{"command": "zoro-tool scan nmap other.example"}); !blocked {
+	if blocked, _ := guardToolCall(w, "bash", map[string]any{"command": "zoro-tool scan nmap other.example"}); !blocked {
 		t.Fatal("later structured scan must obey the established target")
 	}
-	b, st = testBoundScope(t)
-	if _, err := st.BeginScan("example.com", "quick"); err != nil {
-		t.Fatal(err)
+	if entries, err := os.ReadDir(w.Root); err != nil || len(entries) != 0 {
+		t.Fatalf("guard must not create workspace metadata files: %v %v", entries, err)
 	}
-	if blocked, reason := guardToolCall(b, "bash", map[string]any{"command": "curl https://evil.com"}); !blocked || !strings.Contains(reason, "out-of-scope") {
+}
+
+func TestGuardScopeUsesBoundTargetAndEgress(t *testing.T) {
+	w := testWorkspace(t)
+	if blocked, reason := guardToolCall(w, "bash", map[string]any{"command": "zoro-tool scan nmap example.com"}); blocked {
+		t.Fatalf("binding scan failed: %q", reason)
+	}
+	if blocked, reason := guardToolCall(w, "bash", map[string]any{"command": "curl https://evil.example"}); !blocked || !strings.Contains(reason, "out-of-scope") {
 		t.Fatalf("egress bash: %v %q", blocked, reason)
 	}
-	if blocked, _ := guardToolCall(b, "bash", map[string]any{"command": "curl https://api.example.com"}); blocked {
+	if blocked, _ := guardToolCall(w, "bash", map[string]any{"command": "curl https://api.example.com"}); blocked {
 		t.Fatal("in-scope bash must pass")
 	}
-	if blocked, reason := guardToolCall(b, "bash", map[string]any{"command": "zoro-tool fetch https://docs.unrelated.example/page"}); blocked {
+	if blocked, reason := guardToolCall(w, "bash", map[string]any{"command": "zoro-tool fetch https://docs.unrelated.example/page"}); blocked {
 		t.Fatalf("guarded external intel fetch must pass: %q", reason)
 	}
-	if blocked, _ := guardToolCall(b, "bash", map[string]any{"command": "zoro-tool fetch https://docs.unrelated.example/page; curl https://evil.com"}); !blocked {
+	if blocked, _ := guardToolCall(w, "bash", map[string]any{"command": "zoro-tool fetch https://docs.unrelated.example/page; curl https://evil.example"}); !blocked {
 		t.Fatal("chained shell must not inherit the zoro-tool fetch exception")
 	}
-
 }
 
 func TestDangerousCommands(t *testing.T) {
@@ -80,8 +85,8 @@ func TestDangerousCommands(t *testing.T) {
 
 func TestScopeViolationsViaScope(t *testing.T) {
 	sc := scope.NewScope("example.com", nil)
-	if v := sc.CommandViolations("curl https://evil.com/x"); len(v) != 1 {
-		t.Fatalf("evil.com must violate: %v", v)
+	if v := sc.CommandViolations("curl https://evil.example/x"); len(v) != 1 {
+		t.Fatalf("evil.example must violate: %v", v)
 	}
 	if v := sc.CommandViolations("curl https://api.example.com/x"); len(v) != 0 {
 		t.Fatalf("subdomain must be allowed: %v", v)

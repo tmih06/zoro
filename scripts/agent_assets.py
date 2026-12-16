@@ -146,7 +146,7 @@ Core defaults:
 - Prove findings with reproducible evidence and a baseline where applicable.
 - Record negative/partial coverage as well as findings.
 - Use native ompig-slim tools for ordinary shell, file, search, and web work;
-  scan state and reports are plain JSON/Markdown directly in the workspace root.
+  workspace state and reports are plain JSON/Markdown directly in the workspace root.
   Scan, fetch, terminal, verification, and TOTP helpers are normal `zoro-tool`
   commands, while egress is workspace JSON.
 

@@ -19,7 +19,7 @@ import (
 	"github.com/tmih06/zoro/internal/store"
 )
 
-// Workspace is the mounted container working directory plus its state store.
+// Workspace is the mounted container working directory plus its egress store.
 type Workspace struct {
 	Root        string
 	Store       *store.Store
@@ -71,18 +71,10 @@ func Extension() *sdk.Extension {
 // not generate a report, while any coverage/degradation/filed-finding state
 // does. Open follow-ups and unfiled proof notes remain visible as gaps.
 func refreshFinalReport(w Workspace) {
-	scan, err := w.Store.EnsureScan()
-	if err != nil {
-		return
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "zoro-tool", "report", w.Root,
 		"--session-file", w.SessionFile,
-		"--scan-id", scan.ScanID,
-		"--target", scan.Target,
-		"--scan-mode", scan.ScanMode,
-		"--started-at", scan.StartedAt,
 		"--summary", "Authorized security test workspace. See findings, coverage, and open follow-ups for current status.")
 	// Reporting is best-effort and container-first: zoro-tool is baked into the
 	// image, while a missing/failing helper must never interrupt the agent turn.

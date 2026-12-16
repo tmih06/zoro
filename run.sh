@@ -32,6 +32,7 @@ VOLUME="${ZORO_HOME_VOL:-zoro-home}"
 # The host .zoro/ folder is the entire zoro workspace; create it immediately so
 # every artifact lives there and the container can mount it at /workspace.
 mkdir -p "$WORKSPACE"/{notes,coverage,artifacts,attack-path,signals,candidates,verdicts,degradation,threat-models,reports,egress}
+rm -f "$WORKSPACE/active.json"
 if [[ ! -e "$WORKSPACE/.gitignore" ]]; then
   printf '*\n' > "$WORKSPACE/.gitignore"
 fi
@@ -125,6 +126,9 @@ done < <(compgen -e)
 
 exec docker run --rm "${tty_flags[@]}" \
   --cap-add NET_RAW \
+  --user 0:0 \
+  -e ZORO_HOST_UID="$(id -u)" \
+  -e ZORO_HOST_GID="$(id -g)" \
   -v "$WORKSPACE:/workspace" \
   -w /workspace \
   -v "$VOLUME:/home/agent/.pi" \

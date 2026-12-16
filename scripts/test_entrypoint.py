@@ -94,6 +94,9 @@ class EntrypointTest(unittest.TestCase):
                 "TMPDIR": str(root / "host-tmp"),
                 "ZORO_TEST_FORWARD": "kept",
             }
+            legacy = root / ".zoro" / "active.json"
+            legacy.parent.mkdir()
+            legacy.write_text("{}")
             subprocess.run(["bash", str(RUN_SH)], cwd=root, env=env, text=True, capture_output=True, check=True)
             args = docker_log.read_text(encoding="utf-8").splitlines()
             self.assertIn("ZORO_TEST_FORWARD", args)
@@ -102,8 +105,12 @@ class EntrypointTest(unittest.TestCase):
             workspace = root / ".zoro"
             self.assertTrue(workspace.is_dir())
             self.assertIn(f"{workspace}:/workspace", args)
+            self.assertIn("0:0", args)
+            self.assertTrue(any(arg.startswith("ZORO_HOST_UID=") for arg in args))
+            self.assertTrue(any(arg.startswith("ZORO_HOST_GID=") for arg in args))
             self.assertTrue((workspace / "reports").is_dir())
             self.assertTrue((workspace / ".gitignore").exists())
+            self.assertFalse(legacy.exists())
 
 
 if __name__ == "__main__":
