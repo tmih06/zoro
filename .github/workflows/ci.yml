@@ -134,8 +134,13 @@ jobs:
             echo "baked native role config OK"
           '
 
-      - name: Fake-model E2E inside the image
+      - name: Fake-model E2E inside the image as non-root with host runtime env
         run: |
           set -euo pipefail
-          docker run --rm -v "$PWD/scripts/smoke.py:/tmp/smoke.py:ro" -v "$PWD/scripts/zoro_runtime.py:/tmp/zoro_runtime.py:ro" zoro:ci \
-            shell -c 'python3 /tmp/smoke.py /usr/local/bin/ompig-slim /opt/zoro/zoro'
+          docker run --rm -e XDG_RUNTIME_DIR=/run/user/1000 \
+            -v "$PWD/scripts/smoke.py:/tmp/smoke.py:ro" -v "$PWD/scripts/zoro_runtime.py:/tmp/zoro_runtime.py:ro" zoro:ci \
+            shell -c '
+              test "$(id -u)" != 0
+              test -z "${XDG_RUNTIME_DIR:-}"
+              python3 /tmp/smoke.py /usr/local/bin/ompig-slim /opt/zoro/zoro
+            '
