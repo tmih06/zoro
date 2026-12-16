@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Container entrypoint: everything (ompig-slim, the zoro plugin, pentest
 # tools) already lives inside this container — just exec the harness. The
-# installed plugin adds the pentest overlay to the regular chat loop.
+# pentest overlay is ompig-slim's native --append-system-prompt flag; skills,
+# roles, theme, and tool defaults come from the installed agent config.
 #   zoro-entrypoint            -> ompig-slim TUI with the zoro plugin (default)
 #   zoro-entrypoint shell      -> interactive bash in the container
 #   zoro-entrypoint <args...>  -> ompig-slim <args...>
@@ -36,6 +37,7 @@ fi
 # the baked extension setting. ompig-slim management
 # subcommands do not accept --extension, so leave those invocations untouched.
 if [[ $# -eq 0 || "${1:0:1}" == "-" ]]; then
-  exec ompig-slim --extension /opt/zoro/zoro "$@"
+  exec ompig-slim --extension /opt/zoro/zoro \
+    --append-system-prompt /opt/zoro/assets/overlay.md "$@"
 fi
 exec ompig-slim "$@"

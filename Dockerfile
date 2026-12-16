@@ -283,7 +283,8 @@ RUN --mount=type=bind,from=fetch,source=/debs,target=/tmp/debs \
 # tools (semgrep, netexec, …) still resolve from /opt/venv/bin.
 COPY --from=pipbuild /opt/venv /opt/venv
 ENV PATH="/usr/local/bin:/opt/venv/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin" \
-    PYTHONDONTWRITEBYTECODE=1
+    PYTHONDONTWRITEBYTECODE=1 \
+    SCAN_DIR=/workspace
 
 # jwt_tool is a single-script repo (no packaging): pinned archive + venv wrapper.
 RUN mkdir -p /opt/jwt_tool \

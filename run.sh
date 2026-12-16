@@ -2,9 +2,9 @@
 # zoro — host entrypoint.
 #
 # Everything runs inside the zoro container (ompig-slim + zoro plugin +
-# pentest tools, baked at image build). This script builds the image if
-# needed, starts the container with your current directory bind-mounted at
-# /workspace, and attaches you to ompig-slim inside it.
+# pentest tools, baked at image build). This script creates `.zoro/` in the
+# current directory, bind-mounts that folder at /workspace (the agent's working
+# directory), and attaches you to ompig-slim inside it.
 #
 # Usage:
 #   ./run.sh                  # pull image if needed, enter pentest harness
@@ -12,8 +12,8 @@
 #   ./run.sh shell            # bash shell inside the container instead
 #   ./run.sh <ompig-args...>  # passed through to ompig-slim in the container
 #
-# Inside the harness, the loaded zoro plugin adds the pentest overlay to
-# regular chat; name a target when you want authorized testing to begin.
+# Inside the harness, ompig-slim loads the baked zoro overlay, skill, roles,
+# and guard extension; name a target when you want authorized testing to begin.
 #
 # Environment:
 #   ZORO_IMAGE     image tag (default: ghcr.io/tmih06/zoro:latest)
@@ -25,8 +25,16 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CALLER_DIR="$PWD"
+WORKSPACE="$CALLER_DIR/.zoro"
 IMAGE="${ZORO_IMAGE:-ghcr.io/tmih06/zoro:latest}"
 VOLUME="${ZORO_HOME_VOL:-zoro-home}"
+
+# The host .zoro/ folder is the entire zoro workspace; create it immediately so
+# every artifact lives there and the container can mount it at /workspace.
+mkdir -p "$WORKSPACE"/{notes,coverage,artifacts,attack-path,signals,candidates,verdicts,degradation,threat-models,reports,egress}
+if [[ ! -e "$WORKSPACE/.gitignore" ]]; then
+  printf '*\n' > "$WORKSPACE/.gitignore"
+fi
 
 build=0
 args=()
@@ -117,7 +125,7 @@ done < <(compgen -e)
 
 exec docker run --rm "${tty_flags[@]}" \
   --cap-add NET_RAW \
-  -v "$CALLER_DIR:/workspace" \
+  -v "$WORKSPACE:/workspace" \
   -w /workspace \
   -v "$VOLUME:/home/agent/.pi" \
   -e TERM="${TERM:-xterm-256color}" \

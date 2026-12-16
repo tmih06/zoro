@@ -94,11 +94,16 @@ class EntrypointTest(unittest.TestCase):
                 "TMPDIR": str(root / "host-tmp"),
                 "ZORO_TEST_FORWARD": "kept",
             }
-            subprocess.run(["bash", str(RUN_SH)], env=env, text=True, capture_output=True, check=True)
+            subprocess.run(["bash", str(RUN_SH)], cwd=root, env=env, text=True, capture_output=True, check=True)
             args = docker_log.read_text(encoding="utf-8").splitlines()
             self.assertIn("ZORO_TEST_FORWARD", args)
             self.assertNotIn("XDG_RUNTIME_DIR", args)
             self.assertNotIn("TMPDIR", args)
+            workspace = root / ".zoro"
+            self.assertTrue(workspace.is_dir())
+            self.assertIn(f"{workspace}:/workspace", args)
+            self.assertTrue((workspace / "reports").is_dir())
+            self.assertTrue((workspace / ".gitignore").exists())
 
 
 if __name__ == "__main__":

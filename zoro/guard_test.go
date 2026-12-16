@@ -5,18 +5,14 @@ import (
 	"testing"
 
 	"github.com/tmih06/zoro/internal/scope"
-	"github.com/tmih06/zoro/internal/session"
 	"github.com/tmih06/zoro/internal/store"
 )
 
-func testBoundScope(t *testing.T) (session.BoundScope, *store.Store) {
+func testBoundScope(t *testing.T) (Workspace, *store.Store) {
 	t.Helper()
-	st := store.NewStore(t.TempDir(), "ownerkey")
-	b := session.BoundScope{
-		Scope:     session.SessionScope{ProjectRoot: st.ProjectRoot, Key: "ownerkey", Store: st},
-		SessionID: "owner-1",
-	}
-	return b, st
+	root := t.TempDir()
+	st := store.NewStore(root)
+	return Workspace{Root: root, Store: st}, st
 }
 
 func TestGuardTable(t *testing.T) {

@@ -146,9 +146,9 @@ Core defaults:
 - Prove findings with reproducible evidence and a baseline where applicable.
 - Record negative/partial coverage as well as findings.
 - Use native ompig-slim tools for ordinary shell, file, search, and web work;
-  scan state and reports are plain JSON/Markdown under the session scan
-  workspace. Scan, fetch, terminal, verification, and TOTP helpers are normal
-  `zoro-tool` commands, while egress is scan-state JSON.
+  scan state and reports are plain JSON/Markdown directly in the workspace root.
+  Scan, fetch, terminal, verification, and TOTP helpers are normal `zoro-tool`
+  commands, while egress is workspace JSON.
 
 Reference index:
 {skill_index(rows)}
@@ -185,6 +185,11 @@ def merge_settings(agent_dir, roles):
     changed = changed or did_change
     model_tags, did_change = object_member(root, "modelTags")
     changed = changed or did_change
+    if "defaultTools" not in root:
+        # Keep ompig-slim's built-in defaults and activate its deferred-tool
+        # discovery surface for extension/MCP-aware sessions.
+        root["defaultTools"] = ["+tool_search"]
+        changed = True
     for role in roles:
         name = role["name"]
         if not str(model_roles.get(name, "")).strip():

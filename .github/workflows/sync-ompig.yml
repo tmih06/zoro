@@ -323,8 +323,10 @@ jobs:
           assert d["valid"], d
           assert len(d.get("tools", [])) == 0, d.get("tools")
           assert not d.get("commands"), d.get("commands")
-          assert "resources_discover" in d["handlers"] and "session_start" not in d["handlers"], d["handlers"]
-          print("zoro plugin valid in image: zero zoro tools, no commands/session-start")
+          assert "tool_call" in d["handlers"] and "tool_result" in d["handlers"], d["handlers"]
+          assert "before_agent_start" not in d["handlers"] and "resources_discover" not in d["handlers"], d["handlers"]
+          assert "session_start" not in d["handlers"], d["handlers"]
+          print("zoro plugin valid in image: zero zoro tools, guard hooks only")
           PY
 
       - name: Commit bump, tag, push

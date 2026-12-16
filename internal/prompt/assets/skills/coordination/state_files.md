@@ -5,11 +5,11 @@ description: Scan-state JSON file layout and schemas — use native read/write/e
 
 # Scan state files
 
-The root prompt names this session workspace as `$SCAN_DIR`. The root agent MUST include `$SCAN_DIR` in every specialist prompt; specialists must use that exact directory and must not infer another scan.
+The workspace root is the current working directory (`/workspace` in the container, backed by the host's `.zoro/` folder); `$SCAN_DIR` refers to that directory. The root agent MUST include `$SCAN_DIR` in every specialist prompt; specialists must use that exact directory and must not infer another workspace.
 
 Use ompig-slim's native `read`, `write`, and `edit` for these files. Keep JSON valid and use ISO UTC timestamps like `2026-01-02T15:04:05.000Z`. Use unique lowercase IDs matching `[a-z0-9][a-z0-9_-]*` (candidate files are the exception: their class prefix is uppercase); include a short random or timestamp suffix when parallel agents may write the same bucket. Before editing an existing entry, read it first and preserve its `history`/revision data.
 
-Zoro pre-creates these directories when the session workspace is created:
+Zoro pre-creates these directories when the workspace is created:
 
 ```text
 $SCAN_DIR/
@@ -24,8 +24,11 @@ $SCAN_DIR/
   threat-models/  shared target models and amendments
   reports/        filed findings, one JSON plus one Markdown per report
   egress/         public third-party proxy/OOB egress declarations
+  active.json     workspace metadata: target, scanMode, startedAt, scanId
   executive-summary.md  optional operator-facing final summary source
 ```
+
+`active.json` carries workspace metadata and is read by the scope guard and rolling reports. Keep `target` and `scanMode` current when the operator names them; omit unknown fields.
 
 ## Core rules
 

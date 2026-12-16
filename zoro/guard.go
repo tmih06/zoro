@@ -6,13 +6,12 @@ import (
 	"strings"
 
 	"github.com/tmih06/zoro/internal/scope"
-	"github.com/tmih06/zoro/internal/session"
 )
 
 // guardToolCall is the always-on tool boundary for the zoro harness. Ordinary
 // ompig-slim tools remain normal; zoro only blocks unsafe URL/shell work and
 // out-of-scope egress while a scan is bound.
-func guardToolCall(b session.BoundScope, toolName string, input map[string]any) (bool, string) {
+func guardToolCall(w Workspace, toolName string, input map[string]any) (bool, string) {
 	if toolName == "read" {
 		path, _ := input["path"].(string)
 		lowerPath := strings.ToLower(strings.TrimSpace(path))
@@ -27,24 +26,29 @@ func guardToolCall(b session.BoundScope, toolName string, input map[string]any) 
 		return false, ""
 	}
 	cmd, _ := input["command"].(string)
-	return guardShellCommand(b, cmd, "Bash command")
+	return guardShellCommand(w, cmd, "Bash command")
 }
 
-func guardShellCommand(b session.BoundScope, cmd, label string) (bool, string) {
+func guardShellCommand(w Workspace, cmd, label string) (bool, string) {
 	if reason := dangerousCommandReason(cmd); reason != "" {
 		return true, "Blocked by scan safety guardrail: " + reason
 	}
-	if bound, err := b.Scope.Store.BoundScan(); err == nil {
-		if bound.Record() != nil && strings.TrimSpace(bound.Record().Target) == "" {
-			if target := zoroScanTarget(cmd); target != "" {
-				_ = b.Scope.Store.SetScanTargetIfEmpty(target)
-				if updated, err := b.Scope.Store.BoundScan(); err == nil {
-					bound = updated
-				}
+	scanTarget := zoroScanTarget(cmd)
+	bound, err := w.Store.BoundScan()
+	if err != nil && scanTarget != "" {
+		if _, ensureErr := w.Store.EnsureScan(); ensureErr == nil {
+			bound, err = w.Store.BoundScan()
+		}
+	}
+	if err == nil {
+		if bound.Record() != nil && strings.TrimSpace(bound.Record().Target) == "" && scanTarget != "" {
+			_ = w.Store.SetScanTargetIfEmpty(scanTarget)
+			if updated, updateErr := w.Store.BoundScan(); updateErr == nil {
+				bound = updated
 			}
 		}
-		if scanTarget := zoroScanTarget(cmd); scanTarget != "" && !bound.Scope().Permits(scanTarget) {
-			return true, fmt.Sprintf("scan target is outside this session's authorized scope (%s); use the authorized target or start a new session for a different target", bound.Record().Target)
+		if scanTarget != "" && !bound.Scope().Permits(scanTarget) {
+			return true, fmt.Sprintf("scan target is outside this workspace's authorized scope (%s); use the authorized target or start a new workspace for a different target", bound.Record().Target)
 		}
 		if !zoroFetchCommand(cmd) {
 			if violations := bound.Scope().CommandViolations(cmd); len(violations) > 0 {

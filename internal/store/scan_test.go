@@ -12,7 +12,7 @@ import (
 
 func newBoundScan(t *testing.T) (*Store, *Scan) {
 	t.Helper()
-	st := NewStore(t.TempDir(), "k")
+	st := NewStore(t.TempDir())
 	if _, err := st.BeginScan("example.com", "quick"); err != nil {
 		t.Fatal(err)
 	}
@@ -24,7 +24,7 @@ func newBoundScan(t *testing.T) (*Store, *Scan) {
 }
 
 func TestBoundScanMissing(t *testing.T) {
-	st := NewStore(t.TempDir(), "k")
+	st := NewStore(t.TempDir())
 	if _, err := st.BoundScan(); !errors.Is(err, ErrNoScan) {
 		t.Fatalf("BoundScan err = %v, want ErrNoScan", err)
 	}
@@ -50,7 +50,7 @@ func TestScanNativeEgressScopeFiltering(t *testing.T) {
 }
 
 func TestImplicitScanWorkspaceLifecycle(t *testing.T) {
-	st := NewStore(t.TempDir(), "k")
+	st := NewStore(t.TempDir())
 	scan, err := st.EnsureScan()
 	if err != nil {
 		t.Fatal(err)
@@ -59,7 +59,7 @@ func TestImplicitScanWorkspaceLifecycle(t *testing.T) {
 		t.Fatalf("initial scan = %+v", scan)
 	}
 	for _, bucket := range scanStateBuckets {
-		if fi, err := os.Stat(filepath.Join(scan.Dir, bucket)); err != nil || !fi.IsDir() {
+		if fi, err := os.Stat(filepath.Join(st.Root, bucket)); err != nil || !fi.IsDir() {
 			t.Fatalf("bucket %s missing: %v", bucket, err)
 		}
 	}
@@ -80,13 +80,16 @@ func TestImplicitScanWorkspaceLifecycle(t *testing.T) {
 
 func TestStoreScanWorkspaceAndEgressScope(t *testing.T) {
 	dir := t.TempDir()
-	st := NewStore(dir, "sess1")
+	st := NewStore(dir)
 	scan, err := st.BeginScan("example.com", "quick")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if st.ActiveScan() == nil || st.ActiveScan().ScanID != scan.ScanID {
 		t.Fatal("active scan mismatch")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "active.json")); err != nil {
+		t.Fatalf("active.json not at workspace root: %v", err)
 	}
 	sst, err := st.BoundScan()
 	if err != nil {

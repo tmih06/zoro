@@ -56,6 +56,7 @@ class AgentAssetsTest(unittest.TestCase):
             settings = json.loads(settings_path.read_text(encoding="utf-8"))
             self.assertEqual(settings["defaultProvider"], "openai")
             self.assertEqual(settings["customKeep"], {"x": 1})
+            self.assertEqual(settings["defaultTools"], ["+tool_search"])
             roles = settings["modelRoles"]
             self.assertEqual(roles["custom-role"], "@slow")
             self.assertEqual(roles["pentest-hunter"], "@slow")

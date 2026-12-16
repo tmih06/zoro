@@ -3,12 +3,14 @@
 
 Usage: smoke.py <ompig-slim-binary> <zoro-extension-binary>
 
-Flow: the regular chat loop receives zoro's compact overlay and native
-loadout. Loading the plugin implicitly creates one scan workspace, target
-inference binds target.example to that session, bash runs `id`, the egress
-guard blocks a metadata-IP curl, `zoro-tool` runs scan/auth/interactive-terminal helpers as a native CLI,
-native writes create scan-state files and reports, specialists fan out in parallel,
-native mutation hooks refresh final-report artifacts automatically, and a second ordinary turn remains stable.
+Flow: the regular chat loop receives zoro's overlay via ompig-slim's native
+--append-system-prompt flag and the installed native skill/role assets. The
+workspace is the current directory, the agent records active.json, bash runs
+`id`, the egress guard blocks a metadata-IP curl, `zoro-tool` runs
+scan/auth/interactive-terminal helpers as a native CLI, native writes create
+workspace-state files and reports, specialists fan out in parallel, mutation
+hooks refresh final-report artifacts automatically, and a second ordinary turn
+remains stable.
 """
 import http.server
 import json
@@ -131,14 +133,9 @@ class ModelServer(http.server.BaseHTTPRequestHandler):
             zoro_direct = sorted(offered & ZORO_TOOLS)
             if zoro_direct:
                 type(self).failure = f"zoro tools directly declared: {zoro_direct}"
-            m_dir = re.search(r"This session's workspace is `([^`]+)`", system_text)
-            if not m_dir:
-                type(self).failure = "prompt did not expose the implicit scan workspace"
-            else:
-                type(self).scan_dir = m_dir.group(1)
-            if "- target.example" not in system_text:
-                type(self).failure = "operator target was not inferred into session scope before prompt rendering"
-            delta, reason = self.tool("bash", {"command": "id && zoro-tool scan --help | head -1 && zoro-tool totp JBSWY3DPEHPK3PXP"})
+            if not type(self).scan_dir:
+                type(self).failure = "smoke workspace root was not configured"
+            delta, reason = self.tool("bash", {"command": "id && zoro-tool scan --help | head -1 && zoro-tool totp JBSWY3DPEHPK3PXP && printf '%s\\n' '{\"target\":\"target.example\",\"scanMode\":\"standard\",\"startedAt\":\"2026-01-01T00:00:00.000Z\"}' > active.json"})
         elif stage == 1:
             m = re.search(r"uid=\d+\([^)]*\) gid=\d+\([^)]*\)", last)
             type(self).uid_line = m.group(0) if m else "uid=0(root) gid=0(root) groups=0(root)"
@@ -298,6 +295,8 @@ def main():
         raise RuntimeError(f"expected zero zoro extension tools from validation, got {len(ZORO_TOOLS)}")
     if "session_start" in manifest.get("handlers", []):
         raise RuntimeError("zoro must not register a session_start handler")
+    if "before_agent_start" in manifest.get("handlers", []):
+        raise RuntimeError("zoro must rely on ompig-slim's native prompt customization")
     if manifest.get("commands"):
         raise RuntimeError(f"zoro must not register slash commands, got {manifest.get('commands')}")
     with tempfile.TemporaryDirectory(prefix="zoro-smoke-") as directory:
@@ -338,15 +337,18 @@ def main():
             if not asset_script.exists():
                 asset_script = pathlib.Path("/opt/zoro/agent-assets.py")
                 asset_root = pathlib.Path("/opt/zoro/assets")
+            overlay = asset_root / "overlay.md"
             install = subprocess.run(
                 [sys.executable, str(asset_script), "--asset-root", str(asset_root), "--agent-dir", str(agent_dir)],
                 env=env, capture_output=True, text=True)
             if install.returncode != 0:
                 raise RuntimeError("zoro asset installation failed: " + install.stderr[-1000:])
+            ModelServer.scan_dir = str(root)
             proc = subprocess.Popen(
                 [str(binary), "--provider", "zoro-smoke", "--model", "zoro-smoke",
                  "--extension", str(zoro_bin), "--mode", "rpc", "--offline",
-                 "--no-context-files", "--no-skills", "--no-prompt-templates", "--no-themes"],
+                 "--append-system-prompt", str(overlay),
+                 "--no-context-files", "--no-prompt-templates", "--no-themes"],
                 cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, text=True, bufsize=1)
             lines: queue.Queue[str] = queue.Queue()
@@ -382,7 +384,7 @@ def main():
             send({"type": "get_commands", "id": "smoke-commands"})
             command_lines = wait_for(lambda l: "get_commands" in l, 60, "get_commands")
             if "skill:zoro-pentest" not in "".join(command_lines):
-                raise RuntimeError("resources_discover did not contribute zoro-pentest as a native skill: " + "".join(command_lines)[-2000:])
+                raise RuntimeError("installed zoro-pentest skill was not discovered natively: " + "".join(command_lines)[-2000:])
 
             send({"type": "prompt", "id": "smoke-target", "message": "target.example, standard depth"})
 
@@ -394,7 +396,7 @@ def main():
             rolling_deadline = time.time() + 5
             rolling_finals = []
             while time.time() < rolling_deadline:
-                rolling_finals = list(root.glob(".zoro/sessions/*/scans/*/final-report.json"))
+                rolling_finals = list(root.glob("final-report.json"))
                 if rolling_finals:
                     break
                 time.sleep(0.1)
@@ -428,7 +430,7 @@ def main():
             final_deadline = time.time() + 15
             finals = []
             while time.time() < final_deadline:
-                finals = list(root.glob(".zoro/sessions/*/scans/*/final-report.json"))
+                finals = list(root.glob("final-report.json"))
                 if finals:
                     break
                 time.sleep(0.25)
@@ -446,8 +448,8 @@ def main():
             if not ok:
                 raise SystemExit(1)
             print(
-                "zoro smoke: regular-chat overlay, implicit scan workspace, target inference, native tool retention, "
-                "egress guard, zoro-tool CLI helpers, native scan-state/report files, interactive terminal CLI, native parallel specialist roles, automatic final report: OK "
+                "zoro smoke: native prompt overlay, direct workspace files, native tool retention, "
+                "egress guard, zoro-tool CLI helpers, native workspace-state/report files, interactive terminal CLI, native parallel specialist roles, automatic final report: OK "
                 f"(system_prompt={ModelServer.prompt_chars} chars, direct_tools={ModelServer.offered_count}, "
                 f"zoro_direct={ModelServer.zoro_direct_count})"
             )
