@@ -1,51 +1,35 @@
 # syntax=docker/dockerfile:1
-# zoro — containerized pentest harness: ompig-slim (pinned) + the zoro Go
-# plugin + the full pentest toolchain, baked into one image. The host
-# entrypoint (run.sh) starts this container and attaches you to ompig-slim
-# inside it; the baked zoro plugin adds the pentest overlay to the normal
-# harness, so nothing runs pentest commands from the host and no slash trigger exists.
+# zoro — containerized pentest harness: OpenCode Native (Rust TUI) + its
+# bundled OpenCode server + the zoro OpenCode plugin + the full pentest
+# toolchain, baked into one image. The host entrypoint (run.sh) starts this
+# container and attaches you to OpenCode Native inside it; the baked zoro
+# plugin and OpenCode assets add the pentest overlay, subagents, skill, and
+# guardrails to the normal harness, so nothing runs pentest commands from the
+# host and no slash trigger exists.
 #
 # Build:
 #   docker build -t zoro:latest .
-#   docker build --build-arg OMPIG_SLIM_REF=v0.3.3-beta.776 -t zoro:latest .   # bump harness
+#   docker build --build-arg OPENCODE_NATIVE_REF=cli-rs-v0.1.0-preview.6 -t zoro:latest .
 #
-# OMPIG_SLIM_REF defaults to v0.3.3-beta.776 — the pinned ompig-slim pre-release.
-# The image consumes that release's official checksum-verified artifact
-# instead of rebuilding ompig-slim from source; the zoro extension is then
-# built against the SDK staged by the exact same binary.
+# OPENCODE_NATIVE_REF defaults to cli-rs-v0.1.0-preview.6 — the pinned OpenCode
+# Native preview bundle. The image consumes that release's checksum-verified
+# artifact, keeping opencode-native next to its bundled opencode server.
 
 # ---------------------------------------------------------------------------
-# Stage 0a: download and verify the pinned ompig-slim release binary, then
-# stage the PiG SDK with that exact binary for the extension build.
+# Stage 0: download and verify the pinned OpenCode Native release bundle
+# (opencode-native + its matching bundled opencode server binary).
 # ---------------------------------------------------------------------------
-FROM debian:bookworm-slim AS ompig-fetch
+FROM debian:bookworm-slim AS opencode-fetch
 SHELL ["/bin/bash", "-c"]
-ARG OMPIG_SLIM_REF=v0.3.3-beta.776
+ARG OPENCODE_NATIVE_REF=cli-rs-v0.1.0-preview.6
 ARG TARGETARCH
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
-COPY scripts/fetch-ompig-release.sh /tmp/fetch-ompig-release.sh
-RUN /tmp/fetch-ompig-release.sh \
-    "$OMPIG_SLIM_REF" "${TARGETARCH:-$(dpkg --print-architecture)}" \
-    /out/ompig-slim /sdkhome
-
-# ---------------------------------------------------------------------------
-# Stage 0b: build the zoro extension binary against the staged SDK of the
-# exact ompig-slim ref above (the binary is a standalone PiG extension).
-# ---------------------------------------------------------------------------
-FROM golang:1.27-bookworm AS zoro-build
-SHELL ["/bin/bash", "-c"]
-COPY --from=ompig-fetch /sdkhome/state/pigsdk /pigsdk
-WORKDIR /src
-COPY . .
-RUN --mount=type=cache,target=/go/pkg/mod \
-    --mount=type=cache,target=/root/.cache/go-build \
-    set -euo pipefail; \
-    sdk="$(ls -d /pigsdk/sdk-* | head -1)"; \
-    printf '\nreplace github.com/MichaelKinsy/PiG/extensions/sdk => %s\n' "$sdk" >> go.mod; \
-    printf '\nreplace github.com/MichaelKinsy/PiG/extensions/sdk => %s\n' "$sdk" >> cmd/zoro/go.mod; \
-    cd cmd/zoro && CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-mod=mod go build -trimpath -ldflags="-s -w" -o /out/zoro .
+COPY scripts/fetch-opencode-release.sh /tmp/fetch-opencode-release.sh
+RUN /tmp/fetch-opencode-release.sh \
+    "$OPENCODE_NATIVE_REF" "${TARGETARCH:-$(dpkg --print-architecture)}" \
+    /out/opencode-native
 
 # Stage 1: fetch — download upstream release binaries for the target arch.
 # ---------------------------------------------------------------------------
@@ -245,11 +229,11 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 
 # ---------------------------------------------------------------------------
 # Final image: pentest toolchain (stages above) + the
-# pinned ompig-slim binary + the zoro plugin, pre-installed.
+# pinned OpenCode Native bundle + the zoro plugin, pre-installed.
 # ---------------------------------------------------------------------------
 FROM debian:bookworm-slim
 
-ARG OMPIG_SLIM_REF=v0.3.3-beta.776
+ARG OPENCODE_NATIVE_REF=cli-rs-v0.1.0-preview.6
 ARG JWT_TOOL_COMMIT=3bc7407cf2222d6a821dcc19c776e5a1b1cb9a9b
 ARG NIKTO_COMMIT=312645d873478a77986627ab1fc8cffe595e85d4
 ARG ENUM4LINUX_COMMIT=0a5b7d48a97bbda648aaf7ace47a9e4f736ef8d7
@@ -282,7 +266,7 @@ RUN --mount=type=bind,from=fetch,source=/debs,target=/tmp/debs \
 # below) wins over the pip httpx console script of the same name; venv-only
 # tools (semgrep, netexec, …) still resolve from /opt/venv/bin.
 COPY --from=pipbuild /opt/venv /opt/venv
-ENV PATH="/usr/local/bin:/opt/venv/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin" \
+ENV PATH="/usr/local/bin:/opt/opencode/native:/opt/venv/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin" \
     PYTHONDONTWRITEBYTECODE=1 \
     SCAN_DIR=/workspace
 
@@ -341,32 +325,37 @@ COPY --from=jre-build /jre /opt/zoro-jre
 RUN ln -sf /opt/zoro-jre/bin/java /usr/local/bin/java \
     && ln -sf /opt/zoro-jre/bin/keytool /usr/local/bin/keytool
 
-# --- zoro bake: harness binary + plugin + baked role config ----------------
+# --- zoro bake: OpenCode Native bundle + plugin + baked agent config --------
 RUN groupadd -r agent && useradd -m -g agent -d /home/agent agent
-COPY --from=ompig-fetch /out/ompig-slim /usr/local/bin/ompig-slim
-COPY --from=zoro-build /out/zoro /opt/zoro/zoro
+COPY --from=opencode-fetch /out/opencode-native /opt/opencode/native
 COPY scripts/zoro_runtime.py /opt/zoro/zoro-runtime.py
 COPY scripts/agent_assets.py /opt/zoro/agent-assets.py
-COPY internal/prompt/assets /opt/zoro/assets
+COPY assets /opt/zoro/assets
+COPY plugin /opt/zoro/plugin
 COPY docker/zoro-entrypoint.sh /usr/local/bin/zoro-entrypoint
-RUN chmod 755 /usr/local/bin/zoro-entrypoint /opt/zoro/zoro /usr/local/bin/ompig-slim \
+RUN chmod 755 /usr/local/bin/zoro-entrypoint /opt/opencode/native/opencode-native /opt/opencode/native/opencode \
+    && ln -sf /opt/opencode/native/opencode-native /usr/local/bin/opencode-native \
     && printf '#!/bin/sh\nexec /opt/venv/bin/python3 /opt/zoro/zoro-runtime.py "$@"\n' > /usr/local/bin/zoro-tool \
-    && printf '#!/bin/sh\nexec /opt/venv/bin/python3 /opt/zoro/agent-assets.py --asset-root /opt/zoro/assets "$@"\n' > /usr/local/bin/zoro-install-assets \
+    && printf '#!/bin/sh\nexec /opt/venv/bin/python3 /opt/zoro/agent-assets.py --asset-root /opt/zoro/assets --plugin-source /opt/zoro/plugin "$@"\n' > /usr/local/bin/zoro-install-assets \
     && chmod 755 /usr/local/bin/zoro-tool /usr/local/bin/zoro-install-assets \
-    && mkdir -p /workspace /tmp/zoro-scratch \
+    && mkdir -p /workspace /tmp/zoro-scratch /home/agent/.config/opencode /home/agent/.local/share/opencode \
     && chmod 1777 /tmp/zoro-scratch \
-    && HOME=/home/agent zoro-install-assets \
-    && HOME=/home/agent ompig-slim install /opt/zoro/zoro \
+    && HOME=/home/agent XDG_CONFIG_HOME=/home/agent/.config zoro-install-assets \
     && chown -R agent:agent /home/agent /workspace /tmp/zoro-scratch
 
 # Labels live after the filesystem mutations so metadata-only updates do not
 # invalidate the expensive toolchain layers.
 LABEL org.opencontainers.image.title="zoro" \
-      org.opencontainers.image.description="Containerized ompig-slim adversarial security-testing harness" \
+      org.opencontainers.image.description="Containerized OpenCode adversarial security-testing harness" \
       org.opencontainers.image.source="https://github.com/tmih06/zoro" \
-      com.zoro.ompig-slim-ref="${OMPIG_SLIM_REF}"
+      com.zoro.opencode-native-ref="${OPENCODE_NATIVE_REF}" \
+      com.zoro.opencode-server-version="2.5.1"
 
 USER agent
-ENV HOME=/home/agent
+ENV HOME=/home/agent \
+    XDG_CONFIG_HOME=/home/agent/.config \
+    XDG_DATA_HOME=/home/agent/.local/share \
+    XDG_CACHE_HOME=/home/agent/.cache \
+    XDG_STATE_HOME=/home/agent/.local/state
 WORKDIR /workspace
 ENTRYPOINT ["zoro-entrypoint"]

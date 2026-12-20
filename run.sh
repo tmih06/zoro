@@ -1,33 +1,37 @@
 #!/usr/bin/env bash
 # zoro — host entrypoint.
 #
-# Everything runs inside the zoro container (ompig-slim + zoro plugin +
-# pentest tools, baked at image build). This script creates `.zoro/` in the
-# current directory, bind-mounts that folder at /workspace (the agent's working
-# directory), and attaches you to ompig-slim inside it.
+# Everything runs inside the zoro container (OpenCode Native + bundled OpenCode
+# server + zoro plugin + pentest tools, baked at image build). This script
+# creates `.zoro/` in the current directory, bind-mounts that folder at
+# /workspace (the agent's working directory), persists OpenCode config/data in
+# named volumes, and attaches you to OpenCode Native inside it.
 #
 # Usage:
 #   ./run.sh                  # pull image if needed, enter pentest harness
 #   ./run.sh --build          # force local image rebuild first
 #   ./run.sh shell            # bash shell inside the container instead
-#   ./run.sh <ompig-args...>  # passed through to ompig-slim in the container
+#   ./run.sh <opencode-args...>  # passed through to opencode-native in the container
 #
-# Inside the harness, ompig-slim loads the baked zoro overlay, skill, roles,
-# and guard extension; name a target when you want authorized testing to begin.
+# Inside the harness, OpenCode loads the baked zoro overlay, skill, subagents,
+# theme, and guard plugin; name a target when you want authorized testing to begin.
 #
 # Environment:
-#   ZORO_IMAGE     image tag (default: ghcr.io/tmih06/zoro:latest)
-#   ZORO_HOME_VOL  named volume for ~/.pi (default: zoro-home) — persists
-#                  logins, sessions, and settings across runs
+#   ZORO_IMAGE         image tag (default: ghcr.io/tmih06/zoro:latest)
+#   ZORO_CONFIG_VOL    named volume for ~/.config/opencode (default:
+#                      zoro-opencode-config) — persists settings, themes, logins
+#   ZORO_DATA_VOL      named volume for ~/.local/share/opencode (default:
+#                      zoro-opencode-data) — persists sessions, DB, and auth
 #   ZORO_NO_UPDATE_CHECK=1
-#                  skip the newer-image check/prompt on startup
+#                      skip the newer-image check/prompt on startup
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CALLER_DIR="$PWD"
 WORKSPACE="$CALLER_DIR/.zoro"
 IMAGE="${ZORO_IMAGE:-ghcr.io/tmih06/zoro:latest}"
-VOLUME="${ZORO_HOME_VOL:-zoro-home}"
+CONFIG_VOLUME="${ZORO_CONFIG_VOL:-zoro-opencode-config}"
+DATA_VOLUME="${ZORO_DATA_VOL:-zoro-opencode-data}"
 
 # The host .zoro/ folder is the entire zoro workspace; create it immediately so
 # every artifact lives there and the container can mount it at /workspace.
@@ -64,6 +68,14 @@ local_image_digest() {
     | head -n 1
 }
 
+image_is_current() {
+  local label
+  label="$(docker image inspect "$IMAGE" \
+    --format '{{index .Config.Labels "com.zoro.opencode-native-ref"}}' 2>/dev/null \
+    | head -n 1)"
+  [[ -n "$label" && "$label" != "<no value>" ]]
+}
+
 remote_image_digest() {
   docker buildx imagetools inspect "$IMAGE" 2>/dev/null \
     | awk '/^Digest:/ { print $2; exit }'
@@ -79,14 +91,22 @@ offer_image_update() {
 }
 
 if [[ "$build" == "1" ]]; then
-  echo "zoro: building image $IMAGE (ompig-slim v0.3.3-beta.776 + zoro plugin + pentest tools)…" >&2
+  echo "zoro: building image $IMAGE (opencode-native 0.1.0-preview.6 + opencode 2.5.1 + zoro plugin + pentest tools)…" >&2
   docker build -t "$IMAGE" "$SCRIPT_DIR"
 elif ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
   echo "zoro: pulling $IMAGE …" >&2
-  if ! docker pull "$IMAGE"; then
+  if docker pull "$IMAGE"; then
+    if ! image_is_current; then
+      echo "zoro: pulled image predates the OpenCode migration — building locally instead" >&2
+      docker build -t "$IMAGE" "$SCRIPT_DIR"
+    fi
+  else
     echo "zoro: pull failed — building locally instead" >&2
     docker build -t "$IMAGE" "$SCRIPT_DIR"
   fi
+elif ! image_is_current; then
+  echo "zoro: local image $IMAGE predates the OpenCode migration — rebuilding…" >&2
+  docker build -t "$IMAGE" "$SCRIPT_DIR"
 elif [[ "${ZORO_NO_UPDATE_CHECK:-0}" != "1" ]]; then
   local_digest="$(local_image_digest)"
   remote_digest="$(remote_image_digest)"
@@ -113,13 +133,12 @@ fi
 
 # Forward the host environment so provider credentials and user configuration
 # are available in-container without a fresh /login. Docker owns a handful of
-# process/container variables; forwarding those would point the harness at the
-# host's home or otherwise corrupt its runtime, so they stay image-controlled.
-# (The persisted ~/.pi volume also survives across runs.)
+# process/container variables, and OpenCode's XDG paths are image-controlled so
+# host paths cannot point it outside the persisted volumes.
 env_args=()
 while IFS= read -r key; do
   case "$key" in
-    HOME|HOSTNAME|OLDPWD|PATH|PWD|SHLVL|TERM|TMPDIR|XDG_RUNTIME_DIR|_) continue ;;
+    HOME|HOSTNAME|OLDPWD|PATH|PWD|SHLVL|TERM|TMPDIR|XDG_RUNTIME_DIR|XDG_CONFIG_HOME|XDG_DATA_HOME|XDG_CACHE_HOME|XDG_STATE_HOME|_) continue ;;
   esac
   env_args+=(-e "$key")
 done < <(compgen -e)
@@ -131,7 +150,8 @@ exec docker run --rm "${tty_flags[@]}" \
   -e ZORO_HOST_GID="$(id -g)" \
   -v "$WORKSPACE:/workspace" \
   -w /workspace \
-  -v "$VOLUME:/home/agent/.pi" \
+  -v "$CONFIG_VOLUME:/home/agent/.config/opencode" \
+  -v "$DATA_VOLUME:/home/agent/.local/share/opencode" \
   -e TERM="${TERM:-xterm-256color}" \
   "${env_args[@]}" \
   "$IMAGE" "${args[@]}"

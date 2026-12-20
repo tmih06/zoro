@@ -1,0 +1,11 @@
+{
+  "name": "zoro-opencode-plugin",
+  "version": "2.5.1-zoro.1",
+  "private": true,
+  "type": "module",
+  "description": "Zoro guardrails and rolling final-report hooks for OpenCode",
+  "exports": {
+    ".": "./index.js",
+    "./tui": "./tui.tsx"
+  }
+}

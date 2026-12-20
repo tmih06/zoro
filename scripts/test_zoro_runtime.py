@@ -69,10 +69,20 @@ class RuntimeCliTest(unittest.TestCase):
         self.assertTrue(out["success"])
         self.assertRegex(out["code"], r"^\d{6}$")
 
-    def test_metadata_fetch_blocked(self):
-        proc = subprocess.run([str(CLI), "fetch", "http://169.254.169.254/"], capture_output=True, text=True)
+    def test_fetch_subcommand_is_gone(self):
+        proc = subprocess.run([str(CLI), "fetch", "http://example.com/"], capture_output=True, text=True)
         self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("restricted", proc.stdout)
+        self.assertIn("invalid choice", proc.stderr)
+
+    def test_parse_metrics(self):
+        raw = json.dumps({
+            "main": {"tokens": 123, "cost": 0.25},
+            "subagents": {"tokens": 456, "cost": 0.5, "runs": 2, "duration_ms": 900},
+        })
+        self.assertEqual(runtime.parse_metrics(raw), (123, 0.25, 456, 0.5, 2, 900))
+        self.assertEqual(runtime.parse_metrics(""), (0, 0.0, 0, 0.0, 0, 0))
+        with self.assertRaises(ValueError):
+            runtime.parse_metrics("[]")
 
     def test_controlled_verifiers(self):
         base = f"http://127.0.0.1:{self.port}/x?id=1"
@@ -111,36 +121,6 @@ class RuntimeCliTest(unittest.TestCase):
         finally:
             self.run_cli("terminal", "kill", session)
 
-    def test_transcript_usage_waits_for_complete_lines(self):
-        cache_path = pathlib.Path("/tmp/zoro-report-metrics-cache.json")
-        cache_path.unlink(missing_ok=True)
-        with tempfile.TemporaryDirectory() as td:
-            path = pathlib.Path(td) / "session.jsonl"
-            row = {"timestamp": "2026-01-01T00:00:00Z", "message": {"role": "assistant", "usage": {"input": 3, "output": 4, "totalTokens": 7}}}
-            raw = json.dumps(row)
-            path.write_text(raw)
-            cache = {}
-            usage, _, _, runs = runtime.transcript_usage(str(path), cache)
-            self.assertEqual((usage["totalTokens"], runs, cache[str(path)]["size"]), (0, 0, 0))
-            with path.open("a") as f:
-                f.write("\n" + json.dumps(row) + "\n")
-            usage, _, _, runs = runtime.transcript_usage(str(path), cache)
-            self.assertEqual((usage["totalTokens"], runs), (14, 2))
-        cache_path.unlink(missing_ok=True)
-
-    def test_subagent_transcripts_are_owner_scoped(self):
-        with tempfile.TemporaryDirectory() as td:
-            root = pathlib.Path(td)
-            session = root / "2026-01-01_root123.jsonl"
-            session.write_text("")
-            own = root / "subagents" / "root123" / "child.jsonl"
-            other = root / "subagents" / "other999" / "child.jsonl"
-            nested = root / "subagents" / "root123" / "subagents" / "agent_child" / "grand.jsonl"
-            for path in (own, other, nested):
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text("")
-            self.assertEqual(runtime.subagent_transcripts(str(session)), sorted([str(own), str(nested)]))
-
     def test_report_assembly(self):
         with tempfile.TemporaryDirectory() as td:
             scan = pathlib.Path(td)
@@ -157,12 +137,24 @@ class RuntimeCliTest(unittest.TestCase):
                 "cwe": "CWE-78", "cvss": 8.6, "target": "https://example.com", "endpoint": "https://example.com/x",
                 "method": "GET", "description": "desc", "evidence": "uid=0(root)", "createdAt": "2026-01-01T00:00:01.000Z"
             }))
-            out = self.run_cli("report", str(scan))
+            metrics = json.dumps({
+                "main": {"tokens": 321, "cost": 0.42},
+                "subagents": {"tokens": 654, "cost": 0.84, "runs": 3, "duration_ms": 1200},
+            })
+            out = self.run_cli("report", str(scan), "--metrics-json", metrics)
             self.assertTrue(out["written"])
             payload = json.loads((scan / "final-report.json").read_text())
             self.assertEqual(len(payload["findings"]), 1)
             self.assertEqual(payload["findings"][0]["cvss"], 8.6)
             self.assertEqual(payload["target"], "https://example.com")
+            self.assertEqual(payload["metrics"], {
+                "main_session_cost": 0.42,
+                "main_session_tokens": 321,
+                "subagent_cost": 0.84,
+                "subagent_duration_ms": 1200,
+                "subagent_runs": 3,
+                "subagent_tokens": 654,
+            })
             self.assertNotIn("scan_id", payload)
             self.assertNotIn("scan_mode", payload)
             self.assertNotIn("started_at", payload)

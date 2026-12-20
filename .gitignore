@@ -1,6 +1,5 @@
 bin/
 .zoro/
-*.zoro-bak
 *.orig
 
 __pycache__/
