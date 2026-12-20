@@ -43,6 +43,7 @@ Zoro deliberately reuses OpenCode's built-in systems instead of adding custom to
 | Scripting / parallel calls | Native Code Mode `execute` tool |
 | Todo planning | Native experimental `todowrite` tool (`experimental.todo: true`) |
 | Theme | V2 theme `~/.config/opencode/themes/pentest-red.json` selected in `cli.json` |
+| Session sidebar | TUI plugin adds a compact animated **Tools** section counting root + subagent tool calls (shell commands parsed into `nmap`, `nuclei`, `ffuf`, …) with active spinner, live flash highlights, and root/sub breakdown |
 | Guardrails | OpenCode plugin `execute.before` hooks + workspace egress JSON scope |
 | Rolling report refresh | OpenCode plugin `execute.after` / execution events calling `zoro-tool report` with OpenCode session metrics |
 | Persistence | OpenCode config dir + data dir (`sessions`, DB, auth) in named Docker volumes |
